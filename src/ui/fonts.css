@@ -1,0 +1,16 @@
+/* Iosevka subset to the HUD's characters by scripts/subset-fonts.py (SIL OFL 1.1, see
+   fonts/LICENSE-Iosevka.txt). The Caslon faces come from @fontsource. */
+@font-face {
+  font-family: 'Iosevka';
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url('./fonts/iosevka-300.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Iosevka';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./fonts/iosevka-400.woff2') format('woff2');
+}

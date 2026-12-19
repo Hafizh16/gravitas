@@ -1,0 +1,384 @@
+/* HUD styles (DESIGN §4, §6). Engraved line on solid ink plates: no blur, no shadow, no
+   gradient fill, radius ≤ 2 px. Chrome lives at the edges. */
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--ink-950);
+  color: var(--bone-100);
+  overflow: hidden;
+  font-family: var(--font-text);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+#stage {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+#stage.dragging {
+  cursor: grabbing;
+}
+#hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  font-feature-settings: 'kern', 'liga';
+}
+#hud button,
+#hud .plate {
+  pointer-events: auto;
+}
+
+/* ---- primitives ------------------------------------------------------------------------- */
+.label {
+  font-family: var(--font-text);
+  font-size: var(--size-label);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--bone-500);
+}
+.num {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--size-num);
+  font-weight: 400;
+  color: var(--bone-100);
+  white-space: nowrap;
+}
+.unit {
+  font-family: var(--font-numeric);
+  font-size: var(--size-num-small);
+  font-weight: 300;
+  color: var(--bone-500);
+}
+.plate {
+  background: var(--ink-900);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+button.engraved {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: 32px;
+  height: 32px;
+  padding: 0 var(--space-2);
+  background: var(--ink-900);
+  color: var(--bone-300);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  cursor: pointer;
+  font: inherit;
+}
+button.engraved:hover {
+  background: var(--ink-800);
+  color: var(--bone-100);
+  border-color: rgb(241 233 214 / 34%);
+}
+button.engraved:active {
+  background: var(--ink-800);
+  border-color: var(--brass-600);
+}
+button.engraved[aria-pressed='true'] {
+  color: var(--brass-400);
+  border-color: var(--brass-600);
+}
+button:focus-visible {
+  outline: 2px solid var(--brass-400);
+  outline-offset: 2px;
+}
+
+/* ---- top left: wordmark and scenario -------------------------------------------------------- */
+.masthead {
+  position: absolute;
+  top: var(--space-6);
+  left: var(--space-6);
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+.wordmark {
+  font-family: var(--font-display);
+  font-size: 17px;
+  letter-spacing: 0.32em;
+  color: var(--bone-100);
+  opacity: 0;
+  animation: wordmark 2.4s var(--ease-out) 0.2s forwards;
+}
+@keyframes wordmark {
+  0% {
+    opacity: 0;
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.4;
+  }
+}
+.scene-title {
+  font-family: var(--font-text);
+  font-style: italic;
+  font-size: var(--size-logbook);
+  color: var(--bone-300);
+}
+.index-toggle {
+  position: absolute;
+  top: calc(var(--space-6) + 30px);
+  left: calc(var(--space-6) - 9px);
+}
+.index-toggle button.engraved {
+  border-color: transparent;
+  background: transparent;
+  color: var(--bone-500);
+}
+.index-toggle button.engraved:hover {
+  color: var(--bone-100);
+  border-color: var(--hairline);
+}
+
+/* ---- scenario index cards --------------------------------------------------------------- */
+.index {
+  position: absolute;
+  top: calc(var(--space-6) + 72px);
+  left: var(--space-6);
+  width: 360px;
+  max-width: calc(100vw - 2 * var(--space-6));
+  padding: var(--space-2) 0;
+}
+.index[hidden] {
+  display: none;
+}
+.card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  appearance: none;
+  background: none;
+  border: none;
+  border-left: 2px solid transparent;
+  color: var(--bone-100);
+  padding: var(--space-3) var(--space-4);
+  cursor: pointer;
+  font: inherit;
+}
+.card + .card {
+  border-top: 1px solid var(--hairline);
+}
+.card:hover {
+  background: var(--ink-800);
+}
+.card[aria-current='true'] {
+  border-left-color: var(--brass-400);
+}
+.card .title {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 22px;
+  line-height: 1.15;
+}
+.card .line {
+  display: block;
+  margin-top: var(--space-1);
+  font-style: italic;
+  font-size: var(--size-logbook);
+  color: var(--bone-300);
+}
+.card .source {
+  display: block;
+  margin-top: var(--space-2);
+}
+
+/* ---- top right: scale badge ------------------------------------------------------------- */
+.scale-badge {
+  position: absolute;
+  top: calc(var(--space-6) - 8px);
+  right: var(--space-6);
+}
+.scale-badge button.engraved {
+  background: transparent;
+  border-color: transparent;
+  height: 30px;
+}
+.scale-badge button.engraved:hover {
+  border-color: var(--hairline);
+  background: var(--ink-900);
+}
+.scale-badge .num {
+  color: var(--bone-300);
+  font-size: var(--size-num-small);
+}
+
+/* ---- bottom right: clock and warp ------------------------------------------------------- */
+.timebar {
+  position: absolute;
+  right: var(--space-6);
+  bottom: var(--space-6);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.readout {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 168px;
+}
+.readout .row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.readout .sep {
+  color: var(--bone-700);
+}
+.limited {
+  font-family: var(--font-numeric);
+  font-size: var(--size-label);
+  letter-spacing: 0.08em;
+  color: var(--bone-300);
+}
+.limited[hidden] {
+  display: none;
+}
+.controls {
+  display: flex;
+  gap: var(--space-1);
+}
+
+/* ---- labels on bodies ------------------------------------------------------------------- */
+.labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.body-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--bone-500);
+  white-space: nowrap;
+  will-change: transform;
+  /* An ink knock-out keeps labels legible over a star's glow. */
+  text-shadow:
+    0 0 2px var(--ink-950),
+    0 0 5px var(--ink-950),
+    0 0 9px var(--ink-950);
+}
+.body-label.focus {
+  color: var(--brass-400);
+}
+
+/* ---- hint ------------------------------------------------------------------------------- */
+.hint {
+  position: absolute;
+  left: var(--space-6);
+  bottom: var(--space-6);
+  font-style: italic;
+  font-size: var(--size-logbook);
+  color: var(--bone-500);
+  transition: opacity 600ms var(--ease-out);
+}
+.hint.gone {
+  opacity: 0;
+}
+
+/* ---- debug panel ------------------------------------------------------------------------ */
+.debug {
+  position: absolute;
+  right: var(--space-6);
+  bottom: calc(var(--space-6) + 64px);
+  width: 540px;
+  max-width: calc(100vw - 2 * var(--space-6));
+  padding: var(--space-3) var(--space-4) var(--space-3);
+}
+.debug[hidden] {
+  display: none;
+}
+.debug h2 {
+  margin: 0 0 var(--space-2);
+  font-weight: 400;
+}
+.debug table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.debug th {
+  width: 92px;
+  text-align: left;
+  font-weight: 400;
+  padding: 3px var(--space-3) 3px 0;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+.debug th .sym {
+  font-family: var(--font-text);
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--bone-300);
+}
+.debug th sub {
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  font-style: normal;
+}
+.debug td {
+  padding: 3px 0;
+  vertical-align: baseline;
+  line-height: 1.5;
+}
+.debug .value,
+.debug .aside {
+  white-space: nowrap;
+}
+.debug .aside {
+  margin-left: var(--space-3);
+}
+.debug .aside .num {
+  color: var(--bone-500);
+}
+.debug td > span {
+  display: inline-block;
+}
+.debug .num {
+  font-size: var(--size-num-small);
+}
+
+@media (max-width: 640px) {
+  .masthead {
+    top: var(--space-4);
+    left: var(--space-4);
+  }
+  .scene-title {
+    display: none;
+  }
+  .timebar {
+    right: var(--space-4);
+    bottom: var(--space-4);
+  }
+  .hint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wordmark {
+    animation: none;
+    opacity: 0.4;
+  }
+}

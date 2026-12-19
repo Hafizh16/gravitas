@@ -1,11 +1,11 @@
 # GRAVITAS — Physics Specification
 
-Status: M1 built §1, §2, §3.1, §4.1–4.3, §4.5 (perfect merge only), §6, §7, §13 and §18a–b;
-the rest is the plan for M2–M6. This is the contract the physics core is built and tested against.
-Every formula used by the simulation appears here with its units, its source, and whether it
-is established physics, a GRAVITAS model (a documented, physically motivated
-parameterisation), or a **Toy Rule** (a deliberate departure from reality, off unless shown in
-the HUD).
+Status: M1 built §1, §2, §3.1, §4.1–4.3, §4.5 (perfect merge only), §6, §7, §13 and §18a–b. M2 added
+the loop and render interpolation of §5 (warp without the prediction), §9, §14.1–14.4 and §14.8. The
+rest is the plan for M3–M6. This is the contract the physics core is built and tested against. Every
+formula used by the simulation appears here with its units, its source, and whether it is
+established physics, a GRAVITAS model (a documented, physically motivated parameterisation), or a
+**Toy Rule** (a deliberate departure from reality, off unless shown in the HUD).
 
 Source status markers used below:
 
@@ -229,9 +229,14 @@ which is physically irreversible anyway.
   the effective warp (measured over the last 1 s) drops below 0.97 × requested and the HUD
   shows **WARP LIMITED · ×3.1·10⁷ of ×10⁸ · accuracy kept**.
 - **Render interpolation.** The worker posts keyframes (t, **x**, **v**) at step boundaries:
-  massive bodies at up to 2 per tick, debris once per tick. The main thread renders at
-  t_render = min(t_target, t_latest), using cubic Hermite interpolation between the two
-  keyframes that bracket it. Hermite rather than linear keeps orbits round at extreme warp.
+  massive bodies at up to 2 per tick (at most 8 per message, evenly spaced, plus one after any
+  topology change), debris once per tick. The main thread asks the worker for t_target plus 3
+  ticks of lead, and renders one tick behind the target,
+  t_render = min(t_target − (1 − α) Δ_tick × warp, t_latest), where α is the accumulator's
+  fraction of a tick. It uses cubic Hermite interpolation between the two keyframes that bracket
+  t_render, exact at both ends. Hermite rather than linear keeps orbits round at extreme warp.
+  Across a topology change (a merge) the old body set is not interpolated into the new one; the
+  frame before the change is held until t_render passes it.
 - **Hit-stop** freezes t_target for 60–120 ms (DESIGN §8). The simulation state is untouched.
 - **Inputs** (throw, delete, edit, rule toggle) apply at an exact sim time t_in. The worker keeps
   the state at the start of the current step, takes a partial "input step" of length t_in − t_n,
@@ -349,7 +354,11 @@ modelled (§19).
   scene load, or when switching into Readable, the factors step down the 1-2-5 sequence until no
   existing pair would overlap at its osculating pericentre with a 1.5× margin. They are then
   constant for the scene, stored in share links, and printed in the HUD: `READABLE · planets
-  ×1000 · stars ×20`.
+  ×1000 · stars ×20`. Precisely (D-32): a pair's clearance is its current separation, or for a
+  bound pair the two-body pericentre q = h²/(μ(1 + e)) if smaller; it must be at least
+  1.5 (R_coll,i + R_coll,j). Pairs already within 1.5 (R_true,i + R_true,j), which would touch at
+  true size too, do not constrain the factors. Of a failing pair, the factor that contributes
+  more to its ΣR_coll steps down first.
 
 **What changes in Readable scale** is collision geometry, i.e. *what you see is what collides*:
 the contact time, the contact point and the impact parameter b come from the visual radii.
@@ -746,7 +755,15 @@ the CIE functions. M-dwarf worlds therefore get warmer skies. Rim strength grows
 - Linear limb darkening, I(μ)/I(1) = 1 − u(1 − μ) with u = 0.6, a representative visible-band
   solar value.
 - Granulation cell scale and animation rate are tied to R and T_eff.
-- Corona brightness ∝ L.
+- Surface brightness in HDR is 1.6 (T_eff/5772 K)^1.2, clamped to [1.2, 5]: monotonic in T_eff
+  (physically ∝ T⁴, compressed for display) and always above 1, so every star blooms.
+- No corona is drawn. The white-light corona is about 10⁻⁶ of the disc's surface brightness and
+  would be invisible; a visible halo would be decoration. The halo seen around a star is the
+  instrument's glare (the bloom), driven by the surface brightness (D-34).
+- Metering (D-36): the display exposure falls from 1 to 0.53 as star discs cover 0.3% to 8%
+  of the frame, adapting with a 0.6 s time constant, so a star that fills the view shows its
+  limb-darkened surface instead of a white plate. It scales everything, planets and background
+  stars included, as a camera's auto-exposure would.
 
 ---
 
@@ -830,8 +847,8 @@ from ICRF to the J2000 ecliptic with obliquity 84 381.448″. GM ratios are DE42
 and masses are self-consistent (D-31); radii from IAU WGCCRE 2015. Earth+Moon form a single EMB
 body, because Readable scale cannot separate the Moon (DECISIONS D-12). The scene is re-centred
 on its own barycentre after loading. The derived EMB elements, a = 0.999 996 AU and
-e = 0.016 702, match the Standish J2000 table (1.000 000 18 AU, 0.016 711 23) to the size of
-the Moon's and planets' perturbations.
+e = 0.016 702, match the Standish J2000 table (Table 1: 1.000 002 61 AU, 0.016 711 23) to the
+size of the Moon's and planets' perturbations.
 
 **(b) Figure-eight** (Chenciner & Montgomery 2000; initial conditions as tabulated by Simó):
 
@@ -908,7 +925,7 @@ collision cross-sections, so it is listed here for completeness and is always sh
 | T-07 | Determinism: 10k steps twice with merges; advanceTo granularity; snapshot → restore → replay; inputs at exact times, live vs replayed; URL encode/decode (M6) | Bitwise-identical state |
 | T-08 | Hyperbolic flyby (11° and 165°) from a finite start: the simulated velocity turn vs the conic's φ(ν₁) − φ(ν₀), ending where the conic says | Relative error < 10⁻⁴ |
 | T-09 | Solar System for 10⁴ yr | \|Δ**L**\|/\|**L**\| < 10⁻¹²; \|**P**\| < 10⁻¹⁴ M☉ AU/yr |
-| T-10 | J2000 states vs DE421 | Satisfied by construction: the states and masses are DE421's own (D-31) |
+| T-10 | J2000 states vs DE421; derived heliocentric elements vs the Standish J2000 table | States and masses are DE421's own (D-31). Elements: terrestrial planets \|Δa/a\| < 10⁻⁴, \|Δe\| < 2 × 10⁻⁴, \|Δi\| < 10⁻³°; giants 10⁻², 5 × 10⁻³, 10⁻²° (osculating barycentric states differ from the mean elements by the Sun's reflex motion); the scene's barycentre at rest at the origin |
 | T-11 | Thermal | Earth T_eq = 254 ± 1 K; cooling energy closes the ledger |
 | T-12 | Blackbody LUT vs independent Python implementation | ΔE₀₀ < 1 |
 | T-13 | Prediction = reality | Released throw follows the predicted path bitwise over the horizon (no debris) |

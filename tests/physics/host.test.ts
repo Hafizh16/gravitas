@@ -17,13 +17,23 @@ describe('SimHost (worker protocol)', () => {
     expect(ready.type).toBe('ready');
     if (ready.type !== 'ready') return;
     expect(ready.frame.n).toBe(9);
-    expect(out[0]!.transfer.length).toBe(5);
+    expect(ready.meta.n).toBe(9);
+    expect(ready.meta.topo).toBe(ready.frame.topo);
+    expect(ready.diag.mass).toBeCloseTo(1.00134, 5);
+    expect(out[0]!.transfer.length).toBe(13);
 
-    host.handle({ type: 'advance', tTarget: 0.1, budgetMs: 6 });
+    host.handle({ type: 'advance', tTarget: 0.1, budgetMs: 6, keyframes: 4, diag: true });
     const f1 = out[1]!.msg;
     expect(f1.type).toBe('frame');
     if (f1.type !== 'frame') return;
-    expect(f1.frame.t).toBeGreaterThanOrEqual(0.1);
+    // Four keyframes, increasing in time, the last at or past the target; no meta (unchanged).
+    expect(f1.frames.length).toBe(4);
+    for (let k = 1; k < 4; k++) expect(f1.frames[k]!.t).toBeGreaterThan(f1.frames[k - 1]!.t);
+    expect(f1.frames[1]!.t).toBeGreaterThanOrEqual(0.05);
+    expect(f1.frames[3]!.t).toBeGreaterThanOrEqual(0.1);
+    expect(f1.meta).toBeNull();
+    expect(f1.diag!.t).toBe(f1.frames[3]!.t);
+    expect(f1.stats.hMin).toBeLessThanOrEqual(f1.stats.hMax);
     expect(f1.stats.limited).toBe(false);
 
     // A body thrown straight at the Earth merges; the event comes back with the frame.
@@ -50,7 +60,13 @@ describe('SimHost (worker protocol)', () => {
     const f2 = out[2]!.msg;
     if (f2.type !== 'frame') throw new Error('expected a frame');
     expect(f2.events.length).toBe(1);
-    expect(f2.frame.n).toBe(9);
+    expect(f2.frames[f2.frames.length - 1]!.n).toBe(9);
+    // The body set changed twice (add, merge): new metadata comes with the frame, and a
+    // keyframe was taken right after the merge.
+    expect(f2.meta!.n).toBe(9);
+    expect(f2.meta!.topo).toBe(host.sim!.topology);
+    expect(f2.frames.length).toBeGreaterThanOrEqual(2);
+    expect(f2.diag).toBeNull();
 
     // Budget exhaustion: a clock that jumps 1 ms per read stops early, at a step boundary.
     let ticks = 0;
@@ -63,7 +79,23 @@ describe('SimHost (worker protocol)', () => {
     const f3 = out[out.length - 1]!.msg;
     if (f3.type !== 'frame') throw new Error('expected a frame');
     expect(f3.stats.limited).toBe(true);
-    expect(f3.frame.t).toBeLessThan(100);
+    expect(f3.frames[f3.frames.length - 1]!.t).toBeLessThan(100);
+  });
+
+  it('switches scale mode as an input, re-fitting Readable factors', () => {
+    const out: FromWorker[] = [];
+    const host = new SimHost((msg) => out.push(msg));
+    host.handle({ type: 'load', config: { fitScale: true }, bodies: solarSystemJ2000() });
+    const ready = out[0]!;
+    if (ready.type !== 'ready') throw new Error('expected ready');
+    expect(ready.meta.scale).toMatchObject({ readable: true, fBody: 1000, fStar: 20 });
+    host.handle({ type: 'input', input: { type: 'scale', readable: false } });
+    host.handle({ type: 'advance', tTarget: 0.01, budgetMs: 50 });
+    const f = out[1]!;
+    if (f.type !== 'frame') throw new Error('expected a frame');
+    expect(f.meta!.scale.readable).toBe(false);
+    for (let i = 0; i < f.meta!.n; i++) expect(f.meta!.rColl[i]).toBe(f.meta!.rTrue[i]);
+    expect(Math.abs(host.sim!.ledger.eInput)).toBe(0);
   });
 
   it('reports errors instead of throwing', () => {

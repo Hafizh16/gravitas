@@ -12,15 +12,23 @@ Three.js. The physics is real and tested. Read these before changing anything:
 
 | Command | What it does |
 |---|---|
-| `npm test` | Full Vitest suite (≈ 40 s, set by T-09: 10⁴ yr of Solar System) |
+| `npm run dev` | Vite dev server on :5173 (`npm run build` + `npm run preview` serve `dist/` on :4173) |
+| `npm test` | Full Vitest suite (≈ 45 s, set by T-09: 10⁴ yr of Solar System) |
 | `npx vitest run tests/physics/kepler.test.ts` | One file |
 | `npm run typecheck` | `tsc --noEmit` over src, tests and scripts |
 | `npm run lint` | ESLint, then `prettier --check .` (Markdown is excluded; docs are wrapped by hand at 100 columns) |
 | `npm run format` | Prettier write |
 | `npm run bench` | Physics cost per force pass, τ pass and step at N = 50…300 |
+| `npm run e2e` | Build, serve on :4174, drive headless Chromium (software GL), write `docs/shots/m2/` |
 
-Tests print their measured numbers on lines starting `[M1]`; those numbers go into the milestone
-report and `ROADMAP.md`. A milestone is done only when test, typecheck and lint are all clean.
+`npm run e2e` needs Playwright from the environment, not the project (D-43):
+`NODE_PATH=$(npm root -g) npm run e2e`, or point NODE_PATH at any `node_modules` that has it.
+Vite 8 refuses a second `vite preview` for the project, so stop any running preview first. The
+page exposes `window.__gravitas` (load, follow, view, the `App`) for scripts and debugging.
+
+Tests print their measured numbers on lines starting `[M1]`, `[M2]`, …; those numbers go into
+the milestone report and `ROADMAP.md`. A milestone is done only when test, typecheck, lint and
+(from M2) e2e are all clean.
 
 ## Layout
 
@@ -31,9 +39,32 @@ report and `ROADMAP.md`. A milestone is done only when test, typecheck and lint 
   - `gravity.ts`: force pass and the τ trial pass. `state.ts`: struct-of-arrays `BodyStore`.
   - `bodies.ts`: kinds, radius laws, scale modes. `elements.ts`, `hierarchy.ts`,
     `diagnostics.ts` (conserved quantities, energy ledger), `dmath.ts`, `rng.ts`, `units.ts`.
-- `src/scenarios/`: scene builders; `data/solar-system.ts` is generated (see below).
-- `tests/physics/`: one file per verification-matrix group (T-01 … in PHYSICS §21).
-- `scripts/`: `bench.ts`, `gen-solar-system.py`.
+  - `scale.ts`: the Readable-scale fit (D-32). `stars.ts`: L, T_eff, HZ, T_eq.
+- `src/app/`: the main thread. `main.ts` (the `App`: frame loop, keys, hooks), `loop.ts` (fixed
+  1/120 s ticks, warp meter), `bridge.ts` (worker messages, one request in flight),
+  `interp.ts` (Hermite keyframes), `analysis.ts` (hierarchy, T_eq and trail frames, twice a
+  second).
+- `src/render/`: three.js. `renderer.ts` (composer, bloom, display transform, overlay pass),
+  `world.ts` (per-body views, glyphs, labels' inputs, metering), `camera.ts` (spring rig,
+  follow), `controls.ts`, `trails.ts`, `starfield.ts`, `blackbody.ts`, `palette.ts`,
+  `shaders.ts`. Everything is placed camera-relative in float64, then handed to the GPU.
+- `src/ui/`: DOM HUD. `tokens.ts` is the source of colours, type and motion, mirrored by
+  `tokens.css` (a test checks they agree); `format.ts` renders every number with its unit;
+  `hud.ts`, `labels.ts`, `debug.ts` (the instrument panel, backtick), `icons.ts`, fonts.
+- `src/scenarios/`: scene builders and `registry.ts`; `data/solar-system.ts` is generated.
+- `tests/`: `physics/` one file per verification-matrix group (T-01 … in PHYSICS §21); `app/`,
+  `render/`, `ui/` for the loop, trails, camera, labels, formatting and tokens.
+- `scripts/`: `bench.ts`, `e2e.ts`, `gen-solar-system.py`, `subset-fonts.py`.
+
+## Rules for `src/render` and `src/ui`
+
+1. Every colour comes from `ui/tokens.ts`; every visual effect from a physical quantity
+   (DESIGN §4.6). Overlay marks (trails, glyphs) are drawn after the display transform so
+   they land on screen in exact token colours (D-37).
+2. Nothing is placed in world coordinates on the GPU: subtract the camera in float64 first.
+3. Only emitters exceed 1.0 in HDR. Reflected light is capped below the bloom threshold (D-33).
+4. Per-frame paths reuse buffers and objects; a 60 fps allocation is a GC pause later.
+5. After a visual change, run `npm run e2e` and look at the screenshots.
 
 ## Rules for `src/physics` (each one has bitten before)
 
@@ -53,6 +84,11 @@ report and `ROADMAP.md`. A milestone is done only when test, typecheck and lint 
 5. **Every energy change is booked:** merges to heat or the ledger, player edits to
    `ledger.eInput`. `measure()` must close to round-off.
 6. New state that affects the trajectory must go into `SimSnapshot`, or replay breaks (T-07).
+
+## Regenerating the Iosevka subset
+
+`src/ui/fonts/*.woff2` hold only the glyphs the HUD uses (D-42). After adding a symbol to the
+UI, add it to `TEXT` in `scripts/subset-fonts.py` and rerun it (needs `fonttools` and `brotli`).
 
 ## Regenerating the Solar System data
 

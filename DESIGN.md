@@ -275,7 +275,7 @@ Every row names the physical quantity that drives it.
 
 | Object | Look | Driven by |
 |---|---|---|
-| Star | Limb-darkened disc, slow granulation, corona, bloom | T_eff (blackbody LUT), L (corona and exposure), R |
+| Star | Limb-darkened disc, slow granulation, glare (bloom); exposure meters the frame (D-34, D-36) | T_eff (blackbody LUT, surface brightness), R, the star's share of the frame |
 | Rocky world | Multi-octave terrain, and **craters at the actual impact sites of impacts that happened** (up to 32 per body), sized D ∝ E^0.29 | Seeded terrain; the impact log; T_s state (ice / ocean / steam / lava) |
 | Gas giant | Latitude bands with animated turbulence; band palette follows the Sudarsky classes (ammonia, water, clear, alkali, silicate) | T_eq; spin rate (band shear speed); composition |
 | Ice world | High-albedo surface with fracture lines | T_s; f_ice |

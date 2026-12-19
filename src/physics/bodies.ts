@@ -151,6 +151,21 @@ export function trueScale(): ScaleConfig {
 }
 
 /**
+ * Collision (and display) radius for a body of this kind and true radius in the given scale
+ * mode (PHYSICS §9). Black holes ignore Readable scale: their radius is the absorption radius.
+ */
+export function collisionRadius(
+  kind: number,
+  m: number,
+  rTrue: number,
+  scale: ScaleConfig,
+): number {
+  if (kind === Kind.BlackHole) return absorptionRadius(m) * scale.fAbsorb;
+  if (!scale.readable) return rTrue;
+  return rTrue * (kind === Kind.Star ? scale.fStar : scale.fBody);
+}
+
+/**
  * Recompute rTrue, rho (for mass-law kinds) and rColl of body i from its kind, mass, density and
  * composition. Solid bodies keep their density; gas giants, stars and black holes derive it.
  */
@@ -160,10 +175,9 @@ export function updateRadius(s: BodyStore, i: number, scale: ScaleConfig): void 
   let r: number;
   switch (k) {
     case Kind.BlackHole:
-      r = schwarzschildRadius(m);
-      s.rTrue[i] = r;
+      s.rTrue[i] = schwarzschildRadius(m);
       s.rho[i] = 0;
-      s.rColl[i] = absorptionRadius(m) * scale.fAbsorb;
+      s.rColl[i] = collisionRadius(k, m, s.rTrue[i]!, scale);
       return;
     case Kind.Star:
       r = starRadius(m);
@@ -174,12 +188,12 @@ export function updateRadius(s: BodyStore, i: number, scale: ScaleConfig): void 
     default:
       r = radiusFromDensity(m, s.rho[i]!);
       s.rTrue[i] = r;
-      s.rColl[i] = scale.readable ? r * scale.fBody : r;
+      s.rColl[i] = collisionRadius(k, m, r, scale);
       return;
   }
   s.rTrue[i] = r;
   s.rho[i] = m / ((4 / 3) * Math.PI * r * r * r);
-  s.rColl[i] = scale.readable ? r * (k === Kind.Star ? scale.fStar : scale.fBody) : r;
+  s.rColl[i] = collisionRadius(k, m, r, scale);
 }
 
 /**
@@ -191,7 +205,13 @@ export function setRadius(s: BodyStore, i: number, r: number, scale: ScaleConfig
   if (k === Kind.BlackHole) return;
   s.rTrue[i] = r;
   s.rho[i] = s.m[i]! / ((4 / 3) * Math.PI * r * r * r);
-  s.rColl[i] = scale.readable ? r * (k === Kind.Star ? scale.fStar : scale.fBody) : r;
+  s.rColl[i] = collisionRadius(k, s.m[i]!, r, scale);
+}
+
+/** Recompute every collision radius for a new scale mode; true radii are untouched. */
+export function applyScale(s: BodyStore, scale: ScaleConfig): void {
+  for (let i = 0; i < s.n; i++)
+    s.rColl[i] = collisionRadius(s.kind[i]!, s.m[i]!, s.rTrue[i]!, scale);
 }
 
 /** The mass-radius law of a mass-law kind (star or gas giant); NaN for the others. */

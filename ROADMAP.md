@@ -127,8 +127,8 @@ softening on R_true (D-29); two-anchor gas-giant law (D-30); J2000 states straig
 **Scope**
 - Vite app shell. **Design tokens file first** (`ui/tokens.ts`, `tokens.css`), then the
   minimal HUD.
-- three.js WebGL2 renderer: HalfFloat HDR targets, AgX tone mapping, bloom thresholded so only
-  HDR > 1 (emissives) bloom.
+- three.js WebGL2 renderer: HalfFloat HDR targets, tone mapping (built as a hue-preserving
+  display transform, D-35), bloom thresholded so only HDR > 1 (emissives) bloom.
 - Camera rig with critically damped springs (no OrbitControls); camera-relative floating-origin
   rendering.
 - Main-thread fixed-tick accumulator (1/120 s, max 4 ticks per frame) with cubic Hermite render
@@ -149,6 +149,39 @@ no console errors).
 - Scale toggle and its HUD statement work.
 - **Screenshots and critique** against DESIGN §4: palette discipline, hairline quality, bloom
   only on emissives, typography.
+
+
+**Status: done (2026-12-19).** `npm test`: 17 files, 86 tests, all green (≈ 45 s).
+`npm run typecheck`, `npm run lint` clean. `npm run e2e`: 8/8 browser checks, screenshots in
+`docs/shots/m2/`.
+
+| Check | Measured |
+|---|---|
+| T-10 elements vs Standish J2000 | EMB Δa/a −6 × 10⁻⁶, Δe −9 × 10⁻⁶, Δi 9 × 10⁻⁵°; worst giant Saturn Δa/a 4.75 × 10⁻³ (the Sun's reflex motion in osculating barycentric elements) |
+| T-11 (T_eq part) | Earth 254.04 K; Jupiter 110 ± 3 K and Neptune 46.6 ± 1.5 K pass; HZ 0.9535–1.3736 AU for 1 L☉ |
+| Render loop | accumulator cap 4 ticks, 100 ms clamp; Hermite exact at keyframes; midpoint error 1.0 × 10⁻⁵ AU vs 4.6 × 10⁻³ AU for the chord at 0.02 yr spacing |
+| Trails | Hermite fill at 30° keyframe spacing stays within 2 × 10⁻⁴ of the orbit; no turn above 2° between points |
+| Floating origin (Neptune, True scale, 4 × 10⁻⁴ AU) | float32 placement error 2.2 × 10⁻⁵ px; naive float32 world coordinates would be off by 5.7 px |
+| Scale toggle | badge "Readable · planets ×1000 · stars ×20" ↔ "True scale · sizes as measured"; R_coll = R_true after the switch; no energy booked (eInput = 0) |
+| Frame cost (software GL, 1440 × 900) | main thread 0.9 ms/frame, worker 0.07–0.08 ms/frame for the figure-eight; GPU time unmeasured here |
+
+**Deviations from the plan,** all recorded: tone mapping is a custom curve instead of AgX
+(D-35); no corona, the halo is glare (D-34); metering added (D-36); readable fit reads clearance
+as D-32 states; trails sample by turning angle and fill with Hermite (D-38); label layout (D-39);
+follow framing and the lit-side swing (D-40); left-drag turns until M3 (D-41).
+
+**Known issues carried forward**
+- The 60 fps gate is unverified: the container has no GPU (SwiftShader manages 2–10 fps at
+  1440 × 900). CPU cost per frame is ≈ 1 ms, so the gate rests on GPU fill (bloom at full
+  resolution, 96 × 64 spheres). To check on real hardware with the debug panel (backtick).
+- Saturn has no rings. Rings are PHYSICS §11–12 material and land with the ring/debris work.
+- Rocky worlds look alike (one regolith palette, iron and ice only) until surface states (M5).
+- A planet followed from the night side swings to the lit side only at the moment of following;
+  later the camera stays where the user puts it.
+- T-12 (blackbody LUT vs an independent implementation) is scheduled for M5 as planned; the
+  LUT is in use already and spot values look right (5772 K → (1.11, 0.98, 0.91) linear).
+- `npm audit`: 0 advisories in runtime dependencies; 3 (1 moderate, 2 critical) in the test
+  runner's tree (@vitest/mocker, tinypool), fixed only by a major Vitest upgrade. Not shipped.
 
 ---
 
@@ -218,7 +251,8 @@ no console errors).
 - Shaders: rocky (multi-octave terrain plus impact-log craters), gas giant (Sudarsky-class
   palette, animated band turbulence, spin-driven shear), ice, molten (emissive cracks cooling
   with E_h), Rayleigh atmosphere rim.
-- Stars: limb darkening, granulation, corona. Blackbody LUT (T-12).
+- Stars: limb darkening and granulation are in since M2; the corona was dropped (D-34). Blackbody
+  LUT check (T-12).
 - Black hole: screen-space lensing of the background, Shakura–Sunyaev disk colouring.
 - Impact flourishes: flash, shockwave, instanced debris, heat glow; craters stamped on survivors.
 - Final HUD: plates, SVG icon set, inspector, logbook, timeline, warp dial, scenario index.

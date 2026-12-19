@@ -5,8 +5,12 @@
   "description": "A pocket universe you can throw planets into.",
   "type": "module",
   "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "e2e": "tsx scripts/e2e.ts",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
@@ -14,12 +18,21 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
+    "@fontsource/iosevka": "^5.3.1",
     "@types/node": "^22.20.8",
+    "@types/three": "^0.187.0",
     "eslint": "^9.39.5",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.76.0",
+    "vite": "^8.4.4",
     "vitest": "^3.2.7"
+  },
+  "dependencies": {
+    "@fontsource/libre-caslon-display": "^5.3.1",
+    "@fontsource/libre-caslon-text": "^5.3.1",
+    "postprocessing": "^6.39.6",
+    "three": "^0.187.0"
   }
 }

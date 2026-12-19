@@ -7,6 +7,7 @@
  */
 import {
   addBody,
+  applyScale,
   defaultScale,
   GAS_RICH,
   IGNITION_MASS,
@@ -34,6 +35,7 @@ import {
   trialStepQ,
 } from './gravity';
 import { Rng } from './rng';
+import { fitReadableScale } from './scale';
 import { BodyStore, Flag } from './state';
 import { G } from './units';
 
@@ -59,11 +61,18 @@ export interface SimConfig {
    * G(m_i+m_j)/(r v²) is below δ₀ are not resolved more finely than √δ₀ × their free-fall time.
    */
   delta0?: number;
+  /**
+   * Fit the Readable factors to the scene at load (PHYSICS §9): config.scale then gives the
+   * largest factors allowed. Off by default so tests control radii exactly.
+   */
+  fitScale?: boolean;
 }
 
 export type SimInput =
   | { readonly type: 'add'; readonly t: number; readonly body: BodyInit }
-  | { readonly type: 'remove'; readonly t: number; readonly id: number };
+  | { readonly type: 'remove'; readonly t: number; readonly id: number }
+  /** Switch scale mode; switching into Readable re-fits the factors (PHYSICS §9). */
+  | { readonly type: 'scale'; readonly t: number; readonly readable: boolean };
 
 export interface MergeEvent {
   readonly type: 'merge';
@@ -116,6 +125,9 @@ export class Simulation {
   readonly symMaxIter: number = 0;
   readonly delta0: number = 0;
   scale: ScaleConfig;
+  /** The largest Readable factors the scene allows (the configured scale). */
+  readonly baseScale: ScaleConfig;
+  readonly fitScale: boolean = false;
   readonly seed: number = 0;
   readonly rng: Rng;
 
@@ -140,6 +152,11 @@ export class Simulation {
   forceEvals = 0;
   /** Steps whose symmetrisation did not converge and fell back to a safe h. */
   unconverged = 0;
+  /**
+   * Bumped whenever bodies appear, disappear or change kind, mass or radius (load, inputs,
+   * merges, restore). Presentation only: the UI uses it to know when to refresh body metadata.
+   */
+  topology = 0;
 
   /** τ quantity at the current positions, from the last force evaluation. */
   private q0 = Infinity;
@@ -174,7 +191,9 @@ export class Simulation {
     this.symTol = cfg.symTol ?? 1e-9;
     this.symMaxIter = cfg.symMaxIter ?? 6;
     this.delta0 = cfg.delta0 ?? 0.01;
-    this.scale = cfg.scale ?? defaultScale();
+    this.scale = { ...(cfg.scale ?? defaultScale()) };
+    this.baseScale = { ...this.scale };
+    this.fitScale = cfg.fitScale ?? false;
     this.seed = cfg.seed ?? 1;
     this.rng = new Rng(this.seed);
     this.io[IO_G] = this.g;
@@ -192,6 +211,7 @@ export class Simulation {
   add(b: BodyInit): number {
     this.forcesValid = false;
     this.tauPrev = 0;
+    this.topology++;
     return addBody(this.bodies, b, this.scale);
   }
 
@@ -204,7 +224,22 @@ export class Simulation {
   /** Load a scene: the given bodies form the initial state (not logged). */
   load(bodies: readonly BodyInit[]): void {
     for (const b of bodies) addBody(this.bodies, b, this.scale);
+    if (this.fitScale && this.scale.readable) this.setScale(true);
     this.invalidate();
+    this.topology++;
+  }
+
+  /**
+   * Switch scale mode now. Readable re-fits the factors to the current state, up to baseScale.
+   * Gravity is unaffected (softening uses true radii), so no energy changes hands. Use an input
+   * ('scale') instead of calling this directly once a run is being recorded.
+   */
+  setScale(readable: boolean): void {
+    this.scale = readable
+      ? fitReadableScale(this.bodies, this.g, this.baseScale)
+      : { ...this.baseScale, readable: false };
+    applyScale(this.bodies, this.scale);
+    this.topology++;
   }
 
   /** Accelerations and τ at the current positions (recomputed after edits). */
@@ -633,6 +668,7 @@ export class Simulation {
     this.forcesValid = false;
     this.tauPrev = 0;
     this.eventCounter++;
+    this.topology++;
     this.events.push({
       type: 'merge',
       t: tEvent,
@@ -682,9 +718,13 @@ export class Simulation {
         if (i >= 0) this.bodies.remove(i);
         break;
       }
+      case 'scale':
+        this.setScale(input.readable);
+        break;
     }
     this.forcesValid = false;
     this.tauPrev = 0;
+    this.topology++;
     this.ledger.eInput += this.measure().eTotal - before;
   }
 
@@ -762,6 +802,7 @@ export class Simulation {
     this.eta = snap.eta;
     this.hMax = snap.hMax;
     this.scale = { ...snap.scale };
+    this.topology++;
   }
 }
 

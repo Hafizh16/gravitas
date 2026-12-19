@@ -1,0 +1,42 @@
+/* Design tokens (DESIGN §4.3–§4.5). Mirrors src/ui/tokens.ts; tests/ui/tokens.test.ts keeps
+   the two in step. */
+:root {
+  --ink-950: #07070a;
+  --ink-900: #0d0d10;
+  --ink-800: #16161a;
+  --bone-100: #f1e9d6;
+  --bone-300: #d6ccb4;
+  --bone-500: #9c937f;
+  --bone-700: #5f594d;
+  --brass-400: #c9a44c;
+  --brass-600: #8e7231;
+  --vermilion-500: #e2432a;
+  --vermilion-700: #9e2c1b;
+  --fate-eccentric: #7e9cc0;
+  --fate-escape: #6fa393;
+
+  --hairline: rgb(241 233 214 / 18%);
+
+  --font-display: 'Libre Caslon Display', 'Libre Caslon Text', Georgia, serif;
+  --font-text: 'Libre Caslon Text', Georgia, serif;
+  --font-numeric: 'Iosevka', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  --size-display: 32px;
+  --size-display-small: 24px;
+  --size-body: 15px;
+  --size-logbook: 14px;
+  --size-num: 13px;
+  --size-num-small: 12px;
+  --size-label: 11px;
+
+  --radius: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --tween: 160ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
