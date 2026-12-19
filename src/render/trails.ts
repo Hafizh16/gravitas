@@ -36,6 +36,8 @@ export const DEFAULT_TRAIL_YR = 1;
 class Trail {
   readonly xyz = new Float64Array(3 * CAPACITY);
   readonly t = new Float64Array(CAPACITY);
+  /** 1 where the ribbon does not join this sample to the one before (a merge moved the body). */
+  readonly gap = new Uint8Array(CAPACITY);
   head = 0;
   count = 0;
   lastT = -Infinity;
@@ -56,7 +58,16 @@ class Trail {
     return dot < COS_MAX_TURN * Math.sqrt(n2);
   }
 
-  push(t: number, x: number, y: number, z: number, vx: number, vy: number, vz: number): void {
+  push(
+    t: number,
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    gap = 0,
+  ): void {
     this.lastV[0] = vx;
     this.lastV[1] = vy;
     this.lastV[2] = vz;
@@ -65,6 +76,7 @@ class Trail {
     this.xyz[3 * k + 1] = y;
     this.xyz[3 * k + 2] = z;
     this.t[k] = t;
+    this.gap[k] = gap;
     this.head = (k + 1) % CAPACITY;
     if (this.count < CAPACITY) this.count++;
     this.lastT = t;
@@ -74,6 +86,19 @@ class Trail {
     this.count = 0;
     this.head = 0;
     this.lastT = -Infinity;
+  }
+
+  /** Forget samples after time t (the history was rewound or branched there). */
+  cut(t: number): void {
+    while (this.count > 0) {
+      const last = (this.head - 1 + CAPACITY) % CAPACITY;
+      if (this.t[last]! <= t) break;
+      this.head = last;
+      this.count--;
+    }
+    this.lastT = this.count > 0 ? this.t[(this.head - 1 + CAPACITY) % CAPACITY]! : -Infinity;
+    // The direction at the cut is unknown; the time criterion takes the next sample.
+    this.lastV.fill(0);
   }
 }
 
@@ -96,6 +121,7 @@ export class TrailSet {
   private index = new Uint32Array(0);
   private readonly pts = new Float64Array(3 * (CAPACITY + 1));
   private readonly ages = new Float64Array(CAPACITY + 1);
+  private readonly gaps = new Uint8Array(CAPACITY + 1);
   private readonly headPos = new Float64Array(3);
   private readonly origin = new Float64Array(3);
   private lastKeyT = -Infinity;
@@ -136,6 +162,22 @@ export class TrailSet {
     this.prevKey = null;
   }
 
+  /** Time of the newest keyframe taken in. */
+  get lastT(): number {
+    return this.lastKeyT;
+  }
+
+  /**
+   * The history jumped to time t (rewind, or an input in the past): drop later samples so the
+   * trails retrace, and take keyframes from t on again.
+   */
+  cut(t: number): void {
+    if (t >= this.lastKeyT) return;
+    for (const tr of this.trails.values()) tr.cut(t);
+    this.lastKeyT = t;
+    this.prevKey = null;
+  }
+
   /** Update reference frames and durations (called a few times per second). */
   retarget(ids: ArrayLike<number>, frame: TrailFrame): void {
     for (let i = 0; i < ids.length; i++) {
@@ -169,6 +211,11 @@ export class TrailSet {
         if (!relative(f, i, tr.ref, b)) continue;
         // Previous state of the same body, if the previous keyframe has it.
         const j = p ? (p.topo === f.topo ? i : indexOf(p.id, f.id[i]!, p.n)) : -1;
+        // A merge put the survivor at the pair's centre of mass: no curve joins the two states.
+        if (p && j >= 0 && p.topo !== f.topo && p.m[j] !== f.m[i]) {
+          if (f.t > tr.lastT) tr.push(f.t, b[0]!, b[1]!, b[2]!, b[3]!, b[4]!, b[5]!, 1);
+          continue;
+        }
         if (!p || j < 0 || p.id[j] !== f.id[i] || !relative(p, j, tr.ref, a)) {
           if (tr.due(f.t, b[3]!, b[4]!, b[5]!))
             tr.push(f.t, b[0]!, b[1]!, b[2]!, b[3]!, b[4]!, b[5]!);
@@ -231,6 +278,7 @@ export class TrailSet {
     this.ensure(verts);
     const pts = this.pts;
     const ages = this.ages;
+    const gaps = this.gaps;
     const head = this.headPos;
     const origin = this.origin;
     let v = 0;
@@ -252,10 +300,13 @@ export class TrailSet {
       // Oldest to newest within the duration, then the live head.
       let m = 0;
       let extent2 = 0;
+      // A gap on a sample that is skipped moves to the next sample kept.
+      let gap = 0;
       for (let k = tr.count - 1; k >= 0; k--) {
         const slot = (tr.head - 1 - k + 2 * CAPACITY) % CAPACITY;
         const age = tNow - tr.t[slot]!;
         if (age > tr.duration || age < 0) continue;
+        gap |= tr.gap[slot]!;
         const x = tr.xyz[3 * slot]! + ox;
         const y = tr.xyz[3 * slot + 1]! + oy;
         const z = tr.xyz[3 * slot + 2]! + oz;
@@ -264,25 +315,31 @@ export class TrailSet {
         pts[3 * m + 1] = y;
         pts[3 * m + 2] = z;
         ages[m] = age;
+        gaps[m] = m > 0 ? gap : 0;
+        gap = 0;
         const ex = x - hx;
         const ey = y - hy;
         const ez = z - hz;
         extent2 = Math.max(extent2, ex * ex + ey * ey + ez * ez);
         m++;
       }
-      if (m > 0 && !apart(pts, m - 1, hx, hy, hz, pxPerRad)) m--;
+      // The live head replaces a last sample too close to it, and inherits its gap.
+      let headGap = 0;
+      if (m > 0 && !apart(pts, m - 1, hx, hy, hz, pxPerRad)) headGap = gaps[--m]!;
       pts[3 * m] = hx;
       pts[3 * m + 1] = hy;
       pts[3 * m + 2] = hz;
       ages[m] = 0;
+      gaps[m] = m > 0 ? headGap : 0;
       m++;
       if (m < 2) continue;
       const hd = Math.sqrt(hx * hx + hy * hy + hz * hz);
       if (Math.sqrt(extent2) * pxPerRad < hd) continue;
       const start = v;
       for (let k = 0; k < m; k++) {
-        const kp = k > 0 ? k - 1 : k;
-        const kn = k < m - 1 ? k + 1 : k;
+        // Neighbours across a gap belong to another strip: extrude from this point alone.
+        const kp = k > 0 && gaps[k] === 0 ? k - 1 : k;
+        const kn = k < m - 1 && gaps[k + 1] === 0 ? k + 1 : k;
         const u = 1 - ages[k]! / tr.duration;
         const a = u * u;
         for (let s = -1; s <= 1; s += 2) {
@@ -297,6 +354,7 @@ export class TrailSet {
         }
       }
       for (let k = 0; k < m - 1; k++) {
+        if (gaps[k + 1] !== 0) continue;
         const a = start + 2 * k;
         const ix = this.index;
         ix[ni++] = a;

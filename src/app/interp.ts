@@ -59,6 +59,21 @@ export class KeyframeBuffer {
     this.frames.length = 0;
   }
 
+  /** Drop keyframes at or after t (a branch replaces the future from t). */
+  dropFrom(t: number): void {
+    const F = this.frames;
+    let k = F.length;
+    while (k > 0 && F[k - 1]!.t >= t) k--;
+    F.length = k;
+  }
+
+  /** The newest keyframe at or before t (the oldest if all are later), or undefined. */
+  atOrBefore(t: number): Keyframe | undefined {
+    const F = this.frames;
+    for (let k = F.length - 1; k >= 0; k--) if (F[k]!.t <= t) return F[k];
+    return F[0];
+  }
+
   get latest(): Keyframe | undefined {
     return this.frames[this.frames.length - 1];
   }

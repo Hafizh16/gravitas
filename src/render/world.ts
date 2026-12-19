@@ -28,6 +28,7 @@ import type { PickTarget } from './controls';
 import { exposure, surfaceLook } from './palette';
 import { GLYPH, PLANET, STAR } from './shaders';
 import { makeStarfield } from './starfield';
+import { Marks } from './marks';
 import { TrailSet } from './trails';
 import type { Label } from '../ui/labels';
 
@@ -71,6 +72,8 @@ export class World {
   readonly overlay = new Scene();
   readonly lut = new BlackbodyLut();
   readonly trails = new TrailSet();
+  /** Aiming and rewind marks (prediction, plane grid, ghost future). */
+  readonly marks = new Marks();
   readonly starfield;
   readonly labels: Label[] = [];
   private readonly labelPool: Label[] = [];
@@ -86,7 +89,7 @@ export class World {
   private readonly gAlpha = new Float32Array(MAX_BODIES);
   private readonly gColor = new Float32Array(3 * MAX_BODIES);
   private readonly glyphMaterial: ShaderMaterial;
-  private names: readonly string[] = [];
+  private nameOf: (id: number, flags: number) => string = () => '';
   private metaTopo = -1;
   private readonly tmp = new Vector3();
   /** Per-frame scratch, kept to avoid garbage at 60 fps. */
@@ -115,6 +118,7 @@ export class World {
     this.starfield = makeStarfield(this.lut);
     this.world.add(this.starfield);
     this.overlay.add(this.trails.mesh);
+    this.overlay.add(this.marks.lines.mesh);
     const g = new BufferGeometry();
     g.setAttribute('position', new BufferAttribute(this.gPos, 3));
     g.setAttribute('aSize', new BufferAttribute(this.gSize, 1));
@@ -135,22 +139,28 @@ export class World {
 
   setViewport(widthCss: number, heightCss: number, pixelRatio: number): void {
     this.trails.setViewport(widthCss * pixelRatio, heightCss * pixelRatio, pixelRatio);
+    this.marks.setViewport(widthCss, heightCss, pixelRatio);
     this.glyphMaterial.uniforms.uPixelRatio!.value = pixelRatio;
     (this.starfield.material as ShaderMaterial).uniforms.uPixelRatio!.value = pixelRatio;
   }
 
-  /** New scene: drop every view and trail. */
-  reset(names: readonly string[]): void {
+  /** New scene: drop every view and trail. nameOf names a body from its id and flags. */
+  reset(nameOf: (id: number, flags: number) => string): void {
     for (const v of this.views.values()) this.dispose(v);
     this.views.clear();
     this.trails.clear();
-    this.names = names;
+    this.nameOf = nameOf;
     this.metaTopo = -1;
     this.focusId = 0;
     this.meterTimeS = NaN;
   }
 
   /** Create, update or remove body views to match the metadata. */
+  /** Display name of a body ('' if it has none or is gone). */
+  displayName(id: number): string {
+    return this.views.get(id)?.name ?? '';
+  }
+
   sync(meta: BodyMeta): void {
     if (meta.topo === this.metaTopo) return;
     this.metaTopo = meta.topo;
@@ -167,6 +177,7 @@ export class World {
       }
       if (!v) {
         v = this.create(id, kind);
+        v.name = this.nameOf(id, meta.flags[k]!);
         this.views.set(id, v);
       }
       v.radius = meta.rColl[k]!;
@@ -416,7 +427,7 @@ export class World {
       mesh,
       material,
       radius: 0,
-      name: this.names[id - 1] ?? '',
+      name: '',
       starRgb: [1, 1, 1],
       lum: 0,
       lookTeq: 0,

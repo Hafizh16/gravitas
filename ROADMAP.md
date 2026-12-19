@@ -216,6 +216,42 @@ follow framing and the lit-side swing (D-40); left-drag turns until M3 (D-41).
 - Rewind scrub runs at 60 fps on the render track; replay to the exact target completes in
   under 250 ms for a 30 s rewind of the Solar System.
 
+**Status: done (2026-12-19).** `npm test`: 20 files, 101 tests, all green (≈ 45 s of test
+time). `npm run typecheck`, `npm run lint` clean. `npm run e2e`: 18/18 browser checks, including
+the stranger flow; screenshots in `docs/shots/m3/`.
+
+| Check | Measured |
+|---|---|
+| Domingos check (D-44) | the 2006 coefficients confirmed against Rosario-Franco et al. (2020, Table 1); the moon-stability flag uses that paper's all-phases fits; PHYSICS §13 updated |
+| T-13 prediction equals reality | bound throw: 5725 steps over 4.196 yr, final state bitwise equal; collision predicted at t = 0.021777401 yr, real merge at the same time, bitwise |
+| T-13 in the browser | predicted impact t = 0.220351861 yr, merged at 0.220351861 yr |
+| T-17 warp invariance | 93 keyframes at ×10³ and ×10⁸, all bitwise equal |
+| Rewind round trip | 322 replayed keyframes bitwise equal to the original |
+| Ring buffer | 1165 snapshots of 300 bodies fit in 64 MB; eviction and truncation tested |
+| Replay gate (30 s of Solar System at ×10⁷, 9.5 yr back) | 100 steps replayed, 0.87 ms in Node; 0.2 ms in the browser's worker for a 0.24 yr scrub (round trip 536 ms, set by software-GL frames) |
+| Input to visible response | 19/19 pointer moves drawn in the next animation frame |
+| Aim holds time | clock held at the rendered t0 while aiming; the throw is logged at that t0 |
+| Scrubbing | main-thread frame ≤ 2.1 ms (Quiet Star) and ≤ 2.3 ms (Solar System) while scrubbing the render track |
+| Allocation, 10⁵ steps | 2496 bytes (unchanged by the rewind and prediction work) |
+
+**Deviations from the plan,** all recorded: inputs carry the time the player saw, and every
+rewind pauses until the next throw (D-45); the minimal first screen (D-46); throw defaults, the
+i readout and the free reference plane (D-47); trail breaks at merges (D-48); labels avoid the
+aim marks (D-49).
+
+**Known issues carried forward**
+- 60 fps on the render track is unverified for the same reason as M2: SwiftShader manages 2–5
+  fps at 1440 × 900 × 2. The main thread's own work while scrubbing is under 2 ms per frame.
+- The browser round trip of a rewind (≈ 0.5 s here) is dominated by slow software-GL frames
+  around the request; the worker's restore and replay is under 1 ms.
+- Software GL limits warp to about ×2 × 10⁵ in The Quiet Star (the indicator says so), so the
+  e2e looks for an impact within 0.06 yr.
+- Aiming still allocates a few small vectors per frame in the launch geometry (`app/aim.ts`).
+  To be pooled in the M6 performance pass.
+- A body's label can sit across its own trail or a ghost path; labels avoid plates, bodies and
+  the aim marks only.
+- The impact is a merge with no flash or shake yet: fragmentation is M4, juice is M5.
+
 ---
 
 ## M4: Collisions, fragmentation, Roche disruption, rings, black holes

@@ -85,6 +85,10 @@ export interface MergeEvent {
   readonly mB: number;
   /** Relative speed at contact (AU/yr). */
   readonly vImp: number;
+  /** The touching point on the line of centres at contact (AU): where the impact happens. */
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
   /** Energy released as heat, or absorbed by a black hole (internal units). */
   readonly q: number;
   readonly absorbed: boolean;
@@ -158,6 +162,8 @@ export class Simulation {
    */
   topology = 0;
 
+  /** Time at which the current advanceExactly() must end a step (∞ otherwise). */
+  private stopAt = Number.POSITIVE_INFINITY;
   /** τ quantity at the current positions, from the last force evaluation. */
   private q0 = Infinity;
   /** τ at the start of the previous step (0 when unknown, e.g. after an event or input). */
@@ -268,12 +274,14 @@ export class Simulation {
     this.solveStep();
     let h = this.stepH;
     let tNext = this.t + h;
+    let tCut = this.stopAt;
     if (this.inputCursor < this.inputs.length) {
       const tIn = this.inputs[this.inputCursor]!.t;
-      if (tIn < tNext) {
-        h = tIn - this.t;
-        tNext = tIn;
-      }
+      if (tIn < tCut) tCut = tIn;
+    }
+    if (tCut < tNext) {
+      h = tCut - this.t;
+      tNext = tCut;
     }
     this.stepH = h;
     this.kdk();
@@ -295,6 +303,23 @@ export class Simulation {
       k++;
     }
     return k;
+  }
+
+  /**
+   * Step until t equals tStop exactly: the last step is shortened the way an input step is, so
+   * the state reached is bitwise the state at which an input logged at tStop would be applied
+   * (PHYSICS §5). Used to find the exact state under an aim, a throw or an edit. Returns true
+   * when tStop was reached within maxSteps.
+   */
+  advanceExactly(tStop: number, maxSteps = Number.POSITIVE_INFINITY): boolean {
+    this.stopAt = tStop;
+    let k = 0;
+    while (this.t < tStop && k < maxSteps) {
+      this.step();
+      k++;
+    }
+    this.stopAt = Number.POSITIVE_INFINITY;
+    return this.t >= tStop;
   }
 
   /** The step length the next step() would take (before any input-step shortening). */
@@ -596,6 +621,13 @@ export class Simulation {
     const idA = s.id[a]!;
     const idB = s.id[b]!;
 
+    // Where the surfaces touch: on the line of centres, rColl_a from a's centre.
+    const rCa = s.rColl[a]!;
+    const fc = rCa / (rCa + s.rColl[b]!);
+    const xm = xa + fc * dx;
+    const ym = ya + fc * dy;
+    const zm = za + fc * dz;
+
     // Merged state into slot a.
     const wa = ma / M;
     const wb = mb / M;
@@ -677,6 +709,9 @@ export class Simulation {
       mA: ma,
       mB: mb,
       vImp: Math.sqrt(dv2),
+      x: xm,
+      y: ym,
+      z: zm,
       q,
       absorbed,
     });

@@ -13,4 +13,15 @@ export const icon = {
   faster: svg('<path d="M3.5 4 L7.5 8 L3.5 12 M8 4 L12 8 L8 12"/>'),
   index: svg('<path d="M2.5 4.25 H13.5 M2.5 8 H13.5 M2.5 11.75 H9.5"/>'),
   close: svg('<path d="M4 4 L12 12 M12 4 L4 12"/>'),
+  rewind: svg('<path d="M8 3.75 L3.25 8 L8 12.25 Z M13.25 3.75 L8.5 8 L13.25 12.25 Z"/>'),
 } as const;
+
+/**
+ * The ghost hand (DESIGN §4.5): one engraved line, index finger raised, 24 × 24 with the
+ * fingertip at (9.5, 1.75): the point it presses.
+ */
+export const HAND_PATH =
+  'M8 11.5 V3.25 a1.5 1.5 0 0 1 3 0 V9.5 V8 a1.5 1.5 0 0 1 3 0 V10 V8.9 a1.5 1.5 0 0 1 3 0' +
+  ' V10.6 V10.1 a1.4 1.4 0 0 1 2.8 0 V15.5 c0 3.6 -2.3 6.75 -6.2 6.75 h-1.6 c-2.6 0 -4 -1.3' +
+  ' -5.4 -3.3 L3.7 14.2 a1.45 1.45 0 0 1 2.2 -1.9 L8 14.6 Z';
+export const HAND_TIP = { x: 9.5, y: 1.75 } as const;

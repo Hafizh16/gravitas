@@ -19,6 +19,8 @@ export class FixedTickClock {
   /** Simulation seconds per real second; 0 holds time. */
   warp = 1;
   paused = false;
+  /** Time held for aiming or scrubbing (DECISIONS D-05); separate from the player's pause. */
+  held = false;
   /** Real time discarded by the frame clamp and the tick cap (s), for the debug panel. */
   droppedS = 0;
 
@@ -46,7 +48,7 @@ export class FixedTickClock {
 
   /** Simulation time one tick covers at the current warp (yr). */
   tickYears(): number {
-    return this.paused ? 0 : (TICK_S * this.warp) / YEAR_S;
+    return this.paused || this.held ? 0 : (TICK_S * this.warp) / YEAR_S;
   }
 
   /**

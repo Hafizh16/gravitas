@@ -241,14 +241,29 @@ which is physically irreversible anyway.
 - **Inputs** (throw, delete, edit, rule toggle) apply at an exact sim time t_in. The worker keeps
   the state at the start of the current step, takes a partial "input step" of length t_in − t_n,
   applies the input, and continues. The input log stores (t_in as Float64, step index, payload).
-- **Aiming holds time** (warp → 0 while dragging; DECISIONS D-05). The prediction starts from
-  the frozen state with the same integrator, so **the predicted path is the future**. It is
-  bitwise identical over the horizon unless debris accretion changes a body's mass, a case the
-  prediction omits (it simulates without debris).
-- **Prediction.** The prediction runs a cloned massive-body state plus the candidate body in the
-  worker, with a per-frame step budget, and refines progressively while the drag is steady. The
-  horizon is reached when one of these happens: a fate is decided; 3 osculating periods around
-  the dominant node pass; the body leaves 2× the root system's extent; or 20 000 steps.
+- **Inputs carry the time the player saw** (DECISIONS D-45). The render time trails the worker
+  by a few ticks, so t_in is usually in the worker's recent past. The worker then restores the
+  newest snapshot at or before t_in, replays the log to exactly t_in (the last step shortened,
+  as for an input step), drops the future it had computed, and applies the input there. The
+  main thread drops its keyframes after t_in when the worker answers.
+- **Aiming holds time** (warp → 0 while dragging; DECISIONS D-05) at the rendered time t_0. The
+  worker rebuilds the exact state at t_0 once and caches it. The prediction and the committed
+  throw both start from that state, and the prediction applies the candidate through the same
+  input path, so **the predicted path is the future**: bitwise, final state and collision time
+  included (T-13), except where debris accretion changes a body's mass, which the prediction
+  omits (it simulates without debris). The screen shows the interpolated state at t_0, within
+  the Hermite error of the exact one (≈ 10⁻⁵ AU at the sparsest keyframes, M2).
+- **Prediction.** The prediction runs a private copy of the massive bodies plus the candidate in
+  the worker, about 8 ms per frame, and is extended each frame until its horizon while the drag
+  is steady; a new launch state restarts it. Its path is recorded relative to the dominant node
+  at the spawn point (by Hill sphere, §13), as up to 2048 points kept at every 2° of turning.
+  The horizon is reached when one of these happens: the candidate collides; it is unbound
+  (E ≥ 0, or beyond the node's Hill radius) and more than 2 r_H or 2× the system's extent away;
+  3 osculating periods pass; or 20 000 steps.
+- **Fates** (DESIGN §3.2): *collision* when it merges (the whole path is drawn vermilion, with
+  the impact point and time); *escape* when unbound from the node; *eccentric* when e ≥ 0.3
+  (with 0.01 hysteresis) or when its [q, Q] crosses a sibling's; *bound* otherwise. Closest
+  approaches inside other bodies' Hill spheres are marked as encounter ticks.
 
 ---
 
@@ -272,8 +287,14 @@ The simulation is a pure function of (initial state, seed, input log).
   to end exactly at t_in and the input is applied there, so live play, replay from a snapshot
   and replay from scratch take identical steps (T-07). `advanceTo` never shortens a step to land
   on a requested time, so the trajectory does not depend on frame timing.
-- Rewind restores the nearest keyframe at or before the target time and re-simulates forward
-  deterministically (DESIGN §3.6, DECISIONS D-17).
+- Rewind restores the newest snapshot at or before the target time and replays the input log
+  as recorded, so the future, earlier throws included, replays bitwise (DESIGN §3.6, DECISIONS
+  D-17, D-45). Snapshots are kept in two rings: the end of each of the last 16 advances, and a
+  64 MB history taken every 250 ms of wall clock or 100 ms of stepping, whichever comes first,
+  which bounds the replay to about 100 ms of work. An input after a rewind truncates the log
+  after t_in: the old future becomes the ghost.
+- **Warp invariance** (T-17): the same scene run at ×10³ and ×10⁸ gives bitwise-identical states
+  at matching step indices, because warp only changes how many steps run per tick, never h.
 - Scope of the guarantee: bitwise within one engine and version, which is tested. Across engines
   it is guaranteed by the rules above and tested Node/V8 against Chromium; Firefox is added to
   the check when a Firefox build is available in CI.
@@ -663,10 +684,18 @@ See §16.
   **t̂** = ±(**n̂**_ref × **r̂**). **n̂**_ref is the node's orbital-plane normal (the invariable
   plane at the root), and the sign follows the drag's prograde or retrograde sense. The thrown
   mass m is included in μ.
-- **Moon stability flag** (Domingos, Winter & Yokoyama 2006): prograde moons are "likely stable"
-  for a ≲ 0.49 r_H (1 − 1.03 e_p − 0.27 e_s). Retrograde moons are stable out to about
-  0.93 r_H. The eccentricity terms come from a secondary quotation and are checked against the
-  paper before M3.
+- **Moon stability flag** [verified, D-44]. A moon is "likely stable" when its semi-major axis
+  about the planet is below a_crit, in units of the planet's Hill radius r_H:
+  - prograde: a_crit/r_H = 0.4031 (1 − 1.1230 e_p − 0.1862 e_s) (Rosario-Franco et al. 2020,
+    Table 1: all sampled initial phases stable for 10⁵ planetary orbits);
+  - retrograde: a_crit/r_H = 0.668 (1 − 1.236 e_p), for e_p ≤ 0.8 (Quarles et al. 2021, eq. 9;
+    fitted for circular moons, so e_s is not in it).
+
+  Domingos, Winter & Yokoyama (2006) give 0.4895 (1 − 1.0305 e_p − 0.2738 e_s) for prograde
+  moons (coefficients confirmed in Rosario-Franco et al. 2020, Table 1). Their fits used one
+  initial phase and mark the upper edge of the chaotic transition: about 20% too far out for
+  prograde moons, and about 0.93 r_H against 0.67 r_H for retrograde ones. The flag uses the
+  later fits, which mark where every phase survives. It is a label only; the integration decides.
 - **Circumbinary stability limit** (Holman & Wiegert 1999, P-type):
   a_c/a_b = 1.60 + 5.10e − 2.22e² + 4.12μ − 4.27eμ − 5.09μ² + 4.61e²μ², with μ = m₂/(m₁+m₂).
   Kepler-16 gives 0.646 AU, and its planet sits at 0.705 AU. The limit is drawn as an engraved
@@ -944,7 +973,11 @@ collision cross-sections, so it is listed here for completeness and is always sh
 - Chandrasekhar, S. 1969, *Ellipsoidal Figures of Equilibrium* [std]
 - Chen, J. & Kipping, D. 2017, ApJ 834, 17: Probabilistic mass–radius relation [verified, Table 1]
 - Chenciner, A. & Montgomery, R. 2000, Ann. Math. 152, 881: Figure-eight [std]
-- Domingos, R. C., Winter, O. C. & Yokoyama, T. 2006, MNRAS 373, 1227 [check before M3]
+- Domingos, R. C., Winter, O. C. & Yokoyama, T. 2006, MNRAS 373, 1227 [checked via RF20]
+- Rosario-Franco, M., Quarles, B., Musielak, Z. E. & Cuntz, M. 2020, arXiv:2005.06521
+  [verified]
+- Quarles, B., Eggl, S., Rosario-Franco, M. & Li, G. 2021, arXiv:2105.00034
+  [verified]
 - Doyle, L. R. et al. 2011, Science 333, 1602: Kepler-16 [std]
 - Genda, H., Kokubo, E. & Ida, S. 2012, ApJ 744, 137: Merging criteria for giant impacts [verified, eq. 16]
 - Hills, J. G. 1975, Nature 254, 295 [std]

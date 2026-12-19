@@ -19,12 +19,13 @@ Three.js. The physics is real and tested. Read these before changing anything:
 | `npm run lint` | ESLint, then `prettier --check .` (Markdown is excluded; docs are wrapped by hand at 100 columns) |
 | `npm run format` | Prettier write |
 | `npm run bench` | Physics cost per force pass, τ pass and step at N = 50…300 |
-| `npm run e2e` | Build, serve on :4174, drive headless Chromium (software GL), write `docs/shots/m2/` |
+| `npm run e2e` | Build, serve on :4174, drive headless Chromium (software GL), write `docs/shots/m3/` |
 
 `npm run e2e` needs Playwright from the environment, not the project (D-43):
 `NODE_PATH=$(npm root -g) npm run e2e`, or point NODE_PATH at any `node_modules` that has it.
 Vite 8 refuses a second `vite preview` for the project, so stop any running preview first. The
-page exposes `window.__gravitas` (load, follow, view, the `App`) for scripts and debugging.
+page exposes `window.__gravitas` (load, follow, view, screen, status, the `App`) for scripts and
+debugging.
 
 Tests print their measured numbers on lines starting `[M1]`, `[M2]`, …; those numbers go into
 the milestone report and `ROADMAP.md`. A milestone is done only when test, typecheck, lint and
@@ -40,17 +41,26 @@ the milestone report and `ROADMAP.md`. A milestone is done only when test, typec
   - `bodies.ts`: kinds, radius laws, scale modes. `elements.ts`, `hierarchy.ts`,
     `diagnostics.ts` (conserved quantities, energy ledger), `dmath.ts`, `rng.ts`, `units.ts`.
   - `scale.ts`: the Readable-scale fit (D-32). `stars.ts`: L, T_eff, HZ, T_eq.
-- `src/app/`: the main thread. `main.ts` (the `App`: frame loop, keys, hooks), `loop.ts` (fixed
-  1/120 s ticks, warp meter), `bridge.ts` (worker messages, one request in flight),
-  `interp.ts` (Hermite keyframes), `analysis.ts` (hierarchy, T_eq and trail frames, twice a
-  second).
+  - `predict.ts`: the throw prediction (fates, horizon, path, encounter ticks, impact).
+    `ring.ts`: snapshot rings for rewind. `host.ts` keeps both rings, rebuilds exact past
+    states, applies inputs at the time the player saw, and answers rewinds (D-45).
+- `src/app/`: the main thread. `main.ts` (the `App`: frame loop, keys, hooks, time travel),
+  `loop.ts` (fixed 1/120 s ticks, time hold, warp meter), `bridge.ts` (worker messages, one
+  advance and one prediction in flight), `interp.ts` (Hermite keyframes), `track.ts` (render
+  track for scrubbing, ghost future), `aim.ts` (slingshot geometry: spawn, node, launch),
+  `throw.ts` (the aim controller), `ghost.ts` (the ghost hand's demonstration throw),
+  `analysis.ts` (hierarchy, T_eq and trail frames, twice a second).
 - `src/render/`: three.js. `renderer.ts` (composer, bloom, display transform, overlay pass),
   `world.ts` (per-body views, glyphs, labels' inputs, metering), `camera.ts` (spring rig,
-  follow), `controls.ts`, `trails.ts`, `starfield.ts`, `blackbody.ts`, `palette.ts`,
-  `shaders.ts`. Everything is placed camera-relative in float64, then handed to the GPU.
+  follow), `controls.ts` (left throws, right turns), `trails.ts`, `lines.ts` (screen-space
+  ribbons with dash patterns), `marks.ts` (predicted path, polar grid, ghost paths),
+  `starfield.ts`, `blackbody.ts`, `palette.ts`, `shaders.ts`. Everything is placed
+  camera-relative in float64, then handed to the GPU.
 - `src/ui/`: DOM HUD. `tokens.ts` is the source of colours, type and motion, mirrored by
   `tokens.css` (a test checks they agree); `format.ts` renders every number with its unit;
-  `hud.ts`, `labels.ts`, `debug.ts` (the instrument panel, backtick), `icons.ts`, fonts.
+  `hud.ts`, `labels.ts`, `debug.ts` (the instrument panel, backtick), `icons.ts`, fonts;
+  `aimhud.ts` (band, readout, reticle), `timeline.ts` (rewind tape, warp dial), `drawer.ts`
+  (what to throw), `ghosthand.ts`, `names.ts` (thrown bodies' names).
 - `src/scenarios/`: scene builders and `registry.ts`; `data/solar-system.ts` is generated.
 - `tests/`: `physics/` one file per verification-matrix group (T-01 … in PHYSICS §21); `app/`,
   `render/`, `ui/` for the loop, trails, camera, labels, formatting and tokens.

@@ -1,8 +1,9 @@
 /**
- * Pointer, wheel and touch input for the camera rig (DESIGN §3.4). In M2 a primary-button drag
- * turns the view; from M3 the primary button throws and turning moves to the secondary button
- * (and Alt + primary), which already work. Middle button or Ctrl + drag pans. The wheel zooms
- * toward the cursor; two fingers pinch to zoom and drag to turn. Double-click follows a body.
+ * Pointer, wheel and touch input (DESIGN §3.1, §3.4). The primary button (one finger on touch)
+ * throws; the secondary button or Alt + primary turns the view; the middle button or Ctrl +
+ * drag pans. The wheel zooms toward the cursor, or tilts the throw while aiming. Two fingers
+ * pinch to zoom and drag to turn; a second finger cancels a throw in progress. Double-click
+ * follows a body.
  */
 import type { CameraRig } from './camera';
 
@@ -19,13 +20,21 @@ export interface ControlHandlers {
   follow(id: number): void;
   unfollow(): void;
   interacted(): void;
+  /** A throw gesture begins at a canvas point (CSS px); false if no throw starts there. */
+  aimStart(x: number, y: number, timeStamp: number): boolean;
+  aimMove(x: number, y: number, timeStamp: number): void;
+  aimEnd(x: number, y: number): void;
+  aimCancel(): void;
+  /** Wheel while aiming: inclination steps (+1 / −1). */
+  aimTilt(dir: number): void;
+  aiming(): boolean;
 }
 
 const TURN_PER_PX = 0.0055;
 
 export class Controls {
   private readonly pointers = new Map<number, { x: number; y: number }>();
-  private mode: 'turn' | 'pan' | null = null;
+  private mode: 'turn' | 'pan' | 'aim' | null = null;
   private lastT = 0;
   private lastMoveT = 0;
   private pinchDist = 0;
@@ -52,6 +61,7 @@ export class Controls {
     this.on.interacted();
     this.lastT = e.timeStamp;
     if (this.pointers.size === 2) {
+      if (this.mode === 'aim') this.on.aimCancel();
       const [a, b] = [...this.pointers.values()] as [
         { x: number; y: number },
         { x: number; y: number },
@@ -62,6 +72,15 @@ export class Controls {
       return;
     }
     const pan = e.button === 1 || ((e.ctrlKey || e.metaKey) && e.button === 0);
+    const turn = e.button === 2 || (e.altKey && e.button === 0);
+    if (!pan && !turn && e.button === 0) {
+      const r = this.el.getBoundingClientRect();
+      if (this.on.aimStart(e.clientX - r.left, e.clientY - r.top, e.timeStamp)) {
+        this.mode = 'aim';
+        this.el.classList.add('aiming');
+        return;
+      }
+    }
     this.mode = pan ? 'pan' : 'turn';
     this.el.classList.add('dragging');
   };
@@ -95,6 +114,11 @@ export class Controls {
     const dy = e.clientY - p.y;
     p.x = e.clientX;
     p.y = e.clientY;
+    if (this.mode === 'aim') {
+      const r = this.el.getBoundingClientRect();
+      this.on.aimMove(e.clientX - r.left, e.clientY - r.top, e.timeStamp);
+      return;
+    }
     if (this.mode === 'pan') {
       const h = this.el.clientHeight || 1;
       this.rig.pan(dx / h, dy / h);
@@ -107,15 +131,35 @@ export class Controls {
   private readonly up = (e: PointerEvent): void => {
     this.pointers.delete(e.pointerId);
     if (this.pointers.size > 0) return;
+    if (this.mode === 'aim') {
+      const r = this.el.getBoundingClientRect();
+      if (e.type === 'pointercancel') this.on.aimCancel();
+      else this.on.aimEnd(e.clientX - r.left, e.clientY - r.top);
+      this.mode = null;
+      this.el.classList.remove('aiming');
+      return;
+    }
     // A pointer that rested before release throws nothing: no inertia.
     if (e.timeStamp - this.lastMoveT > 60) this.rig.hold();
     this.mode = null;
     this.el.classList.remove('dragging');
   };
 
+  /** The aim ended elsewhere (Esc): forget the gesture. */
+  endAim(): void {
+    if (this.mode === 'aim') {
+      this.mode = null;
+      this.el.classList.remove('aiming');
+    }
+  }
+
   private readonly wheel = (e: WheelEvent): void => {
     e.preventDefault();
     this.on.interacted();
+    if (this.on.aiming()) {
+      if (e.deltaY !== 0) this.on.aimTilt(e.deltaY < 0 ? 1 : -1);
+      return;
+    }
     const lines = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
     const f = Math.exp(e.deltaY * lines * 0.0016);
     const r = this.el.getBoundingClientRect();

@@ -34,7 +34,7 @@ const bannedMath = [
 }));
 
 export default tseslint.config(
-  { ignores: ['node_modules', 'dist', 'coverage'] },
+  { ignores: ['node_modules', 'dist', 'coverage', '.venv'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

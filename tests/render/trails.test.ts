@@ -1,3 +1,4 @@
+import type { BufferGeometry } from 'three';
 import { describe, expect, it } from 'vitest';
 import type { Keyframe } from '../../src/physics/host';
 import { TrailSet } from '../../src/render/trails';
@@ -69,5 +70,55 @@ describe('trail sampling', () => {
     // Hermite with 30° spacing: radial error ≈ 1e-4 of a, far below a pixel at any framing.
     expect(worstR).toBeLessThan(2e-4);
     expect(worstTurn).toBeLessThanOrEqual((2.05 * Math.PI) / 180);
+  });
+});
+
+describe('trail at a merge', () => {
+  it('breaks the ribbon where a merge moved the survivor, without a curve across the jump', () => {
+    const P = 1;
+    const set = new TrailSet();
+    set.retarget(Uint32Array.of(1), { orbitOf: () => ({ ref: 0, period: P }) });
+    const frames: Keyframe[] = [];
+    for (let k = 0; k <= 3; k++) frames.push(circular((k * P) / 12, 1, P));
+    // The merge: a new topology, a heavier survivor, displaced to the pair's centre of mass.
+    const after = circular((4 * P) / 12, 1.1, P);
+    after.topo = 1;
+    after.m[0] = 1;
+    frames.push(after);
+    for (let k = 5; k <= 6; k++) {
+      const f = circular((k * P) / 12, 1.1, P);
+      f.topo = 1;
+      f.m[0] = 1;
+      frames.push(f);
+    }
+    set.ingest(frames);
+    const pts = points(set);
+    // Every sample lies on one of the two circles: nothing was interpolated across the jump.
+    for (const [x, y] of pts) {
+      const r = Math.hypot(x, y);
+      expect(Math.min(Math.abs(r - 1), Math.abs(r / 1.1 - 1))).toBeLessThan(2e-4);
+    }
+    const view = set as unknown as { trails: Map<number, { gap: Uint8Array }> };
+    const gaps = [...view.trails.get(1)!.gap.subarray(0, pts.length)];
+    expect(gaps.filter((g) => g === 1)).toHaveLength(1);
+    // The built ribbon has segments on both circles and none joining them.
+    set.build(0.5, [0, 0, 10], 1000, (_, out) => {
+      out[0] = -1.1;
+      out[1] = 0;
+      out[2] = 0;
+      return true;
+    });
+    const g = (set as unknown as { geometry: BufferGeometry }).geometry;
+    const pos = g.getAttribute('position').array;
+    const index = g.getIndex()!.array;
+    const radius = (v: number) => Math.hypot(pos[3 * v]!, pos[3 * v + 1]!);
+    const kinds = new Set<string>();
+    for (let q = 0; q < g.drawRange.count; q += 6) {
+      const r0 = radius(index[q]!);
+      const r1 = radius(index[q + 2]!);
+      expect(Math.abs(r1 - r0)).toBeLessThan(0.01);
+      kinds.add(r0 < 1.05 ? 'before' : 'after');
+    }
+    expect([...kinds].sort()).toEqual(['after', 'before']);
   });
 });

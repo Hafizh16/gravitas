@@ -330,6 +330,10 @@ focus transition, keeping the user's pitch. This is the first piece of the camer
 *Why:* M3 makes left-drag the slingshot. Until then a toy with an inert left button feels
 broken. Middle-drag or Ctrl-drag pans in both versions; right-drag turns in both.
 *Revisit:* M3 (done there).
+*Done in M3:* left-drag (one finger) throws; right-drag or Alt + left-drag turns; middle-drag or
+Ctrl + drag pans. A press on a body's visible disc (4 px or more) turns instead of throwing, so
+a body is never born inside another by a careless press; small glyph-sized bodies can still be
+thrown near. A second finger cancels a throw and pinches.
 
 **D-42 · Iosevka is subset to the glyphs the UI uses (≈ 14 KB per weight); ☉ is drawn with
 Iosevka's ⊙.**
@@ -347,3 +351,78 @@ because it ships its own browsers and installing a second copy breaks the preins
 script resolves it from NODE_PATH. Frame rates in software GL say nothing about the 60 fps
 gate, which needs a real GPU.
 *Revisit:* when CI with a GPU runner is available.
+
+**D-44 · The moon-stability flag uses the all-phases fits of Rosario-Franco et al. (2020) and
+Quarles et al. (2021), not Domingos et al. (2006).**
+*Why:* the M3 check found that DWY06's coefficients are quoted correctly (prograde 0.4895,
+1.0305, 0.2738, in Rosario-Franco et al. 2020, Table 1), but that DWY06 sampled one initial
+phase. Their boundary is the upper edge of the chaotic zone. Rosario-Franco et al. and Quarles
+et al. sampled many phases and fit where all of them survive: 0.4031 (1 − 1.1230 e_p −
+0.1862 e_s) prograde, 0.668 (1 − 1.236 e_p) retrograde. A flag that says "likely stable" should
+not mark a fifth of the zone it covers as stable when it is not. The 2006 paper is not on arXiv,
+so its retrograde e_s term was not checked; it is no longer used.
+*Revisit:* if a fit that includes the retrograde e_s term appears.
+
+**D-45 · Time travel is a tape: inputs at the time the player saw, rewind replays the log,
+and a new input after a rewind cuts a new branch.**
+*Why:* the render trails the worker by three ticks and the player acts on what they see, so an
+input applied at the worker's own time would land a few ticks late and the prediction would
+not be the future. The worker rebuilds the exact state at the render time instead (restore,
+replay, last step shortened) and applies inputs there. Rewind restores and replays the
+recorded log, so watching a rewound stretch again shows exactly what happened, the player's
+own throws included. Throwing after a rewind truncates the log there; the old future stays on
+screen as a faint ghost (bodies drawn only where their old path has parted from the new one by
+3 px or more) until it runs out or the next event happens.
+*Details:*
+- Aiming holds time at the rendered time t_0, not at the previous keyframe. A lone star takes
+  steps of 0.1 yr, so snapping to a keyframe could jump the clock back by a second of real time.
+  The worker's exact state at t_0 serves both the prediction and the throw; the screen shows the
+  interpolation at t_0, within the Hermite error.
+- Time pauses after any rewind (scrub release, held ← released, or ◁◁), so the player can throw
+  differently before the recorded future replays. The next throw resumes time; play does too.
+  A pause the player chose stays a pause.
+- ◁◁ goes to half a second (at the current warp) before the last throw, or ten seconds back if
+  there was none. It pulses vermilion for six seconds after a collision that involves a thrown
+  body.
+- History snapshots: every 250 ms of wall clock or 100 ms of stepping, whichever comes first,
+  so a replay costs at most about 100 ms of work wherever the target is.
+- Scrubbing draws from the render track (one keyframe per 1/30 s of real time at the current
+  warp, both sides of each change in the body set, 48 MB), with the body metadata of each
+  topology cached, so merged bodies reappear when scrubbed back past their merge.
+*Alternatives:* apply inputs at the worker's time (simpler; the prediction would be wrong by
+three ticks); rewind that forgets the future (then watching again is not watching again).
+*Revisit:* if players expect a rewind to keep time running.
+
+**D-46 · The first screen is minimal; the drawer, tape and dial arrive with the first throw.**
+*Why:* DESIGN §1 ("throw first, read later") and §6.1. Until then the screen holds the
+wordmark, the scale badge, a minimal clock with pause, the star and, in The Quiet Star, the
+ghost hand. Picking a scenario from the index also reveals them: that player is already reading.
+*Revisit:* if testers look for the warp control before throwing.
+
+**D-47 · Throw defaults and controls.**
+*Why:* to make the first throw succeed without reading.
+- The drawer opens on a rocky world of 1 M⊕. Digits 1–7 pick the kind; the mass slider is
+  logarithmic over each kind's range.
+- The readout shows speed in km/s, v/v꜀, e and i about the node. i is the orbit's inclination
+  to the node's plane, 0° to 180°: a retrograde throw reads 180°. The plane's sense is the
+  system's angular momentum. Where there is none (a lone star, the figure-eight), nothing
+  physical picks prograde, so the normal faces the viewer: counter-clockwise on screen is 0°.
+- The wheel tilts the launch out of the plane in 1° steps while aiming (up to ±90°).
+- With orbit assist, a press without a drag throws a prograde circular orbit; without assist, a
+  release within 8 px of the spawn point cancels (the drag went back into the spawn point).
+- The ghost hand throws a rocky world at 1 AU to the right of and a little below the star on
+  screen, with assist on, every 7 s until the player's first press; its dotted loop is the
+  worker's prediction of that throw.
+*Revisit:* with stranger-test results.
+
+**D-48 · A merge breaks the survivor's trail.**
+*Why:* the merged body starts at the pair's centre of mass, so its position jumps. A trail
+interpolated across the jump drew a small zigzag that no body ever flew. The trail now ends where
+the survivor was and starts again where the merged body is, with no ribbon between.
+*Alternatives:* clear the survivor's trail (loses the orbit that led to the impact); draw the
+jump as a straight segment (a path nothing took).
+
+**D-49 · Body labels keep clear of the aiming marks.**
+*Why:* while aiming, the readout, the impact reticle and its countdown are what the player
+reads. They join the HUD plates as obstacles in the label layout (D-39), every frame, so a
+partner's name moves aside instead of sitting under the reticle.

@@ -1,9 +1,13 @@
 /**
- * Browser smoke test and milestone screenshots (ROADMAP M2). Builds the app, serves it with
- * `vite preview`, drives it in headless Chromium through the `window.__gravitas` hook, and fails
- * on any console error or failed check. Screenshots go to docs/shots/<milestone>/ at DPR 2.
+ * Browser checks and milestone screenshots (ROADMAP M2, M3). Builds the app, serves it with
+ * `vite preview`, drives it in headless Chromium with real pointer and key input, reads its
+ * state through the `window.__gravitas` hook, and fails on any console error or failed check.
+ * Screenshots go to docs/shots/<milestone>/ at DPR 2.
  *
- *   npm run e2e                 build, check, write docs/shots/m2
+ * The M3 stranger flow: the ghost hand shows, a throw goes into orbit, a second throw collides,
+ * the tape is dragged back, and a different throw leaves the old future as a ghost.
+ *
+ *   npm run e2e                 build, check, write docs/shots/m3
  *   npm run e2e -- --no-build   reuse dist/
  *
  * Playwright is not a project dependency (it ships its own browsers); the script resolves it
@@ -23,7 +27,17 @@ interface Page {
   evaluate<R>(f: () => R | Promise<R>): Promise<R>;
   evaluate<R, A>(f: (a: A) => R | Promise<R>, a: A): Promise<R>;
   screenshot(o?: { path?: string; type?: 'png' | 'jpeg'; quality?: number }): Promise<Buffer>;
-  keyboard: { press(key: string): Promise<void> };
+  keyboard: {
+    press(key: string): Promise<void>;
+    down(key: string): Promise<void>;
+    up(key: string): Promise<void>;
+  };
+  mouse: {
+    move(x: number, y: number, o?: { steps?: number }): Promise<void>;
+    down(): Promise<void>;
+    up(): Promise<void>;
+  };
+  click(selector: string): Promise<void>;
   on(e: 'console', f: (m: { type(): string; text(): string }) => void): void;
   on(e: 'pageerror', f: (e: Error) => void): void;
 }
@@ -41,7 +55,7 @@ interface Playwright {
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 4174;
 const URL = `http://localhost:${PORT}/`;
-const MILESTONE = 'm2';
+const MILESTONE = 'm3';
 const SHOTS = join(ROOT, 'docs', 'shots', MILESTONE);
 
 function loadPlaywright(): Playwright {
@@ -109,6 +123,86 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(SHOTS, `${name}.jpg`), type: 'jpeg', quality: 88 });
 }
 
+type Status = ReturnType<NonNullable<Window['__gravitas']>['status']>;
+
+async function status(page: Page): Promise<Status> {
+  return page.evaluate(() => window.__gravitas!.status());
+}
+
+async function screenOf(page: Page, name: string): Promise<{ x: number; y: number; r: number }> {
+  const p = await page.evaluate((n) => window.__gravitas!.screen(n), name);
+  if (!p) throw new Error(`${name} is not on screen`);
+  return p;
+}
+
+/** Poll the app's state until pred holds (or the timeout passes); returns the last state. */
+async function until(page: Page, pred: (s: Status) => boolean, ms: number): Promise<Status> {
+  const end = Date.now() + ms;
+  let s = await status(page);
+  while (!pred(s) && Date.now() < end) {
+    await page.waitForTimeout(100);
+    s = await status(page);
+  }
+  return s;
+}
+
+/** Where `aimFor` left the pointer. */
+const aimAt = { x: 0, y: 0 };
+
+/**
+ * Hold the pointer down at (x, y) and sweep drag directions (from `startDeg`, screen angles
+ * with y down) and lengths until the prediction satisfies want. Leaves the pointer down at the
+ * first match (or the last try), at `aimAt`.
+ */
+async function aimFor(
+  page: Page,
+  x: number,
+  y: number,
+  want: (s: Status) => boolean,
+  lengths: number[],
+  startDeg = 0,
+): Promise<Status | null> {
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (const len of lengths) {
+    for (let k = 0; k < 24; k++) {
+      // Alternate either side of the starting direction: the likely answers come first.
+      const deg = startDeg + (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * 15;
+      const a = (deg * Math.PI) / 180;
+      aimAt.x = x + len * Math.cos(a);
+      aimAt.y = y + len * Math.sin(a);
+      await page.mouse.move(aimAt.x, aimAt.y, { steps: 2 });
+      const s = await until(page, (q) => q.predictionDone, 1500);
+      if (want(s)) return s;
+    }
+  }
+  return null;
+}
+
+/**
+ * Install a probe: for each pointer move on the canvas with the button held (an aim), is the
+ * band at the pointer in the next animation frame?
+ */
+async function probeBand(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    // No named inner functions here: the bundler would wrap them in a helper the page lacks.
+    const hits: boolean[] = [];
+    document.getElementById('stage')!.addEventListener('pointermove', (e: PointerEvent) => {
+      if ((e.buttons & 1) === 0) return;
+      const x = e.clientX;
+      const y = e.clientY;
+      requestAnimationFrame(() => {
+        const b = document.querySelector('.aim .band')!;
+        hits.push(
+          Math.abs(Number(b.getAttribute('x2')) - x) < 0.6 &&
+            Math.abs(Number(b.getAttribute('y2')) - y) < 0.6,
+        );
+      });
+    });
+    (window as unknown as { __band: boolean[] }).__band = hits;
+  });
+}
+
 async function main(): Promise<void> {
   const args = new Set(process.argv.slice(2));
   if (!args.has('--no-build')) {
@@ -145,7 +239,7 @@ async function main(): Promise<void> {
     });
     page.on('pageerror', (e) => errors.push(e.message));
 
-    // 1. Loads and renders.
+    // 1. Loads and renders; the ghost hand demonstrates a throw.
     step('load');
     await page.goto(URL, { waitUntil: 'load' });
     await page.waitForFunction(() => Number(document.body.dataset.frames || 0) > 5, null, {
@@ -161,7 +255,173 @@ async function main(): Promise<void> {
       quiet.max > 200 && quiet.lit > 1e-4 && quiet.lit < 0.2,
       `peak luminance ${quiet.max.toFixed(0)}, lit fraction ${quiet.lit.toExponential(1)}`,
     );
-    await shoot(page, '01-quiet-star');
+    // Catch the demonstration mid-pull: hand opaque, band stretched, before the path grows.
+    await page.waitForFunction(
+      () => {
+        const g = document.querySelector<HTMLElement>('.ghost-hand');
+        const band = g?.querySelector<SVGElement>('.ghost-band');
+        return (
+          !!g &&
+          !!band &&
+          g.style.display !== 'none' &&
+          Number(g.style.opacity) > 0.9 &&
+          band.style.display !== 'none'
+        );
+      },
+      null,
+      { timeout: 30_000 },
+    );
+    const ghost = await page.evaluate(() => {
+      const g = document.querySelector<HTMLElement>('.ghost-hand')!;
+      return {
+        shown: g.style.display !== 'none',
+        text: g.textContent,
+        chrome: document.querySelector('#hud')!.classList.contains('revealed'),
+      };
+    });
+    check(
+      'ghost hand, minimal chrome',
+      ghost.shown && ghost.text === 'drag to throw' && !ghost.chrome,
+      `"${ghost.text}", drawer and tape hidden until the first throw`,
+    );
+    await shoot(page, '01-ghost-hand');
+
+    // 2. The stranger flow (ROADMAP M3): throw, orbit, collide, rewind, throw differently.
+    step('first throw');
+    const sol = await screenOf(page, 'Sol');
+    await probeBand(page);
+    const tBefore = (await status(page)).t;
+    // Pull straight down from the left of the star: the launch goes up the screen, tangential.
+    const bound = await aimFor(page, sol.x - 260, sol.y, (q) => q.fate === 1, [80, 100], 90);
+    // Wiggle around the chosen pull so the band probe sees a run of moves, then settle back.
+    const rest = { ...aimAt };
+    for (let k = 0; k < 16; k++) {
+      const a = (k * Math.PI) / 4;
+      await page.mouse.move(rest.x + 3 * Math.cos(a), rest.y + 3 * Math.sin(a));
+      await page.waitForTimeout(30);
+    }
+    await page.mouse.move(rest.x, rest.y);
+    await until(page, (q) => q.predictionDone && q.fate === 1, 3000);
+    const held = await status(page);
+    await page.waitForTimeout(400);
+    const heldLater = await status(page);
+    check(
+      'aim holds time and predicts',
+      bound !== null && held.held && heldLater.t === held.t && held.t >= tBefore,
+      `held at t = ${held.t.toFixed(5)} yr; fate bound, ${bound?.predictionPoints ?? 0} path points`,
+    );
+    const band = await page.evaluate(() => (window as unknown as { __band: boolean[] }).__band);
+    const bandHits = band.filter(Boolean).length;
+    check(
+      'band follows within one frame',
+      band.length > 10 && bandHits === band.length,
+      `${bandHits}/${band.length} pointer moves drawn in the next animation frame`,
+    );
+    await shoot(page, '02-aim-bound');
+    await page.mouse.up();
+    const thrown = await until(page, (q) => q.names.includes('Aster') && !q.busy, 3000);
+    check(
+      'throw applied at the held time',
+      thrown.names.includes('Aster') &&
+        thrown.revealed &&
+        thrown.markers.length === 1 &&
+        thrown.markers[0]!.t === held.t,
+      `${thrown.names.join(', ')}; throw logged at t = ${thrown.markers[0]?.t.toFixed(5)} yr`,
+    );
+    await page.waitForTimeout(3500);
+    const orbiting = await status(page);
+    check(
+      'orbit',
+      orbiting.names.includes('Aster') && orbiting.t > held.t,
+      `Aster in orbit at t = ${orbiting.t.toFixed(4)} yr`,
+    );
+    await shoot(page, '03-orbit');
+
+    step('second throw collides');
+    const aster = await screenOf(page, 'Aster');
+    const r = Math.max(aster.r, 6) + 14;
+    const dir = Math.atan2(aster.y - sol.y, aster.x - sol.x);
+    // Press just outside Aster, away from Sol; the launch is opposite the pull, so pulling
+    // outward throws inward at Aster. Only a prompt hit will do: warp is limited in software GL.
+    const collide = await aimFor(
+      page,
+      aster.x + r * Math.cos(dir),
+      aster.y + r * Math.sin(dir),
+      (q) => q.fate === 4 && q.impactWith === 'Aster' && q.impactT - q.t < 0.06,
+      [16, 30, 50, 80],
+      (dir * 180) / Math.PI,
+    );
+    await shoot(page, '04-aim-collision');
+    const impactT = collide?.impactT ?? NaN;
+    await page.mouse.up();
+    const merged = await until(page, (q) => q.markers.some((m) => m.kind === 'impact'), 30_000);
+    const impact = merged.markers.find((m) => m.kind === 'impact');
+    check(
+      'collision as predicted',
+      collide !== null && impact !== undefined && impact.t === impactT,
+      `predicted t = ${impactT.toFixed(9)} yr, merged at ${impact?.t.toFixed(9)} yr`,
+    );
+    await page.waitForTimeout(600);
+    const pulse = await page.evaluate(() =>
+      document.querySelector('button.rewind')!.classList.contains('pulse'),
+    );
+    check('rewind invites', pulse, 'the rewind button pulses after the impact');
+    await shoot(page, '05-after-impact');
+
+    step('rewind');
+    const throw2 = merged.markers.filter((m) => m.kind === 'throw')[1]!;
+    const tape = await page.evaluate(() => {
+      const head = document.querySelector('.tape-head')!.getBoundingClientRect();
+      return { hx: head.x + head.width / 2, hy: head.y + head.height / 2 };
+    });
+    await page.mouse.move(tape.hx, tape.hy);
+    await page.mouse.down();
+    const scrubFrames: number[] = [];
+    for (let k = 1; k <= 12; k++) {
+      // The tape keeps growing until the press holds time, so aim at where the mark is now.
+      const mark = await page.evaluate(() => {
+        const e = document.querySelectorAll('.tape-mark.throw')[1];
+        return e ? e.getBoundingClientRect().x + e.getBoundingClientRect().width / 2 : NaN;
+      });
+      const xTarget = (Number.isFinite(mark) ? mark : tape.hx - 100) - 14;
+      await page.mouse.move(tape.hx + ((xTarget - tape.hx) * k) / 12, tape.hy);
+      await page.waitForTimeout(60);
+      scrubFrames.push((await status(page)).frameMs);
+    }
+    const scrubbing = await status(page);
+    await shoot(page, '06-scrub');
+    await page.mouse.up();
+    const rewound = await until(page, (q) => !q.busy && !q.scrubbing, 3000);
+    const scrubMs = Math.max(...scrubFrames);
+    check(
+      'scrub and rewind',
+      scrubbing.scrubbing && rewound.t < throw2.t && rewound.paused && !rewound.busy,
+      `scrubbed to t = ${rewound.t.toFixed(5)} yr (before the throw at ${throw2.t.toFixed(5)}); ` +
+        `main-thread frame ≤ ${scrubMs.toFixed(1)} ms while scrubbing; ` +
+        (Number.isFinite(rewound.replayMs)
+          ? `worker replay ${rewound.replayMs.toFixed(1)} ms ` +
+            `(round trip ${rewound.rewindMs.toFixed(0)} ms)`
+          : 'inside the keyframe buffer, no replay needed'),
+    );
+
+    step('throw differently');
+    await page.keyboard.down('Shift');
+    await aimFor(page, sol.x + 200, sol.y + 40, (q) => q.fate === 1, [40]);
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    const rethrown = await until(page, (q) => !q.busy && q.n === 3, 3000);
+    await page.waitForTimeout(1200);
+    const branched = await status(page);
+    check(
+      'new branch with a ghost future',
+      rethrown.n === 3 &&
+        !branched.paused &&
+        branched.ghostFrames > 1 &&
+        !branched.markers.some((m) => m.t === throw2.t),
+      `${branched.names.join(', ')}; old throw dropped from the log, ghost of ` +
+        `${branched.ghostFrames} keyframes`,
+    );
+    await shoot(page, '07-ghost-future');
 
     // 2. Solar System: trails, labels, glyphs.
     step('solar system');
@@ -178,13 +438,35 @@ async function main(): Promise<void> {
     });
     check('trails drawn', ss.indices > 0, `${ss.indices / 6} ribbon segments`);
     check('labels shown', ss.labels.length >= 4, ss.labels.join(', '));
-    await shoot(page, '02-solar-system');
+    await shoot(page, '08-solar-system');
+
+    // Hold ← to scrub back through the Solar System, then release: the worker replays.
+    step('solar system rewind');
+    await page.waitForTimeout(4000);
+    const ss0 = await status(page);
+    await page.keyboard.down('ArrowLeft');
+    const ssFrames: number[] = [];
+    for (let k = 0; k < 10; k++) {
+      await page.waitForTimeout(150);
+      ssFrames.push((await status(page)).frameMs);
+    }
+    await page.keyboard.up('ArrowLeft');
+    const ss1 = await until(page, (q) => !q.busy, 3000);
+    check(
+      'solar system rewind',
+      ss1.t < ss0.t && Number.isFinite(ss1.replayMs) && ss1.replayMs < 250,
+      `${(ss0.t - ss1.t).toFixed(3)} yr back; worker restore and replay ` +
+        `${ss1.replayMs.toFixed(1)} ms (round trip ${ss1.rewindMs.toFixed(0)} ms through ` +
+        `software-GL frames); main-thread frame ≤ ${Math.max(...ssFrames).toFixed(1)} ms while ` +
+        `scrubbing`,
+    );
+    await page.keyboard.press(' ');
     await page.evaluate(() => window.__gravitas!.view(42, 0.55, -1.25));
     await page.waitForTimeout(2500);
-    await shoot(page, '03-solar-system-outer');
+    await shoot(page, '09-solar-system-outer');
     await page.evaluate(() => window.__gravitas!.follow('Jupiter'));
     await page.waitForTimeout(3500);
-    await shoot(page, '04-jupiter');
+    await shoot(page, '10-jupiter');
 
     // 3. Scale toggle: True scale shrinks Jupiter to its real radius and the badge says so.
     step('scale toggle');
@@ -263,13 +545,13 @@ async function main(): Promise<void> {
       `float32 placement error ${jitter.ours.toExponential(1)} px ` +
         `(naive float32 world coordinates: ${jitter.naive.toFixed(1)} px)`,
     );
-    await shoot(page, '05-neptune-true-scale');
+    await shoot(page, '11-neptune-true-scale');
 
     // 5. Figure-eight and the instrument panel.
     step('figure-eight and panel');
     await page.evaluate(() => window.__gravitas!.load('figure-eight'));
     await page.waitForTimeout(6000);
-    await shoot(page, '06-figure-eight');
+    await shoot(page, '12-figure-eight');
     await page.keyboard.press('Backquote');
     await page.waitForTimeout(1500);
     const panel = await page.evaluate(() => {
@@ -284,7 +566,7 @@ async function main(): Promise<void> {
       return { hidden: e.hidden, spill };
     });
     check('debug panel', !panel.hidden && panel.spill === 0, `${panel.spill} clipped spans`);
-    await shoot(page, '07-instrument-panel');
+    await shoot(page, '13-instrument-panel');
 
     check('no console errors', errors.length === 0, errors.slice(0, 3).join(' | ') || 'none');
   } finally {

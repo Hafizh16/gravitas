@@ -281,3 +281,68 @@ void main() {
 }
 `,
 };
+
+/**
+ * Engraved overlay lines (prediction, plane grid, ghost future): a screen-space ribbon like
+ * RIBBON, with per-vertex colour, width and a dash pattern measured in screen pixels along the
+ * line, so solid, long-dash and dotted read the same at any zoom (DESIGN §3.2).
+ */
+export const LINE = {
+  vertex: /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+attribute vec3 prev;
+attribute vec3 next;
+attribute float side;
+attribute float alpha;
+attribute vec3 color;
+attribute vec2 dash;
+attribute float along;
+attribute float width;
+uniform vec2 uResolution;
+uniform float uPixelRatio;
+varying float vAlpha;
+varying float vDist;
+varying float vWidth;
+varying vec3 vColor;
+varying vec2 vDash;
+varying float vAlong;
+vec2 screen(vec4 c) { return c.xy / max(c.w, 1e-30) * 0.5 * uResolution; }
+void main() {
+  vec4 c = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 cp = projectionMatrix * modelViewMatrix * vec4(prev, 1.0);
+  vec4 cn = projectionMatrix * modelViewMatrix * vec4(next, 1.0);
+  vec2 d = screen(cn) - screen(cp);
+  float len = length(d);
+  vec2 nrm = len > 1e-6 ? vec2(-d.y, d.x) / len : vec2(0.0, 1.0);
+  float w = width * uPixelRatio;
+  float half_ = 0.5 * w + 1.0;
+  c.xy += nrm * side * half_ * 2.0 / uResolution * c.w;
+  vDist = side * half_;
+  vWidth = w;
+  vAlpha = c.w > 0.0 && cp.w > 0.0 && cn.w > 0.0 ? alpha : 0.0;
+  vColor = color;
+  vDash = dash * uPixelRatio;
+  vAlong = along * uPixelRatio;
+  gl_Position = c;
+  #include <logdepthbuf_vertex>
+}
+`,
+  fragment: /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+varying float vAlpha;
+varying float vDist;
+varying float vWidth;
+varying vec3 vColor;
+varying vec2 vDash;
+varying float vAlong;
+void main() {
+  #include <logdepthbuf_fragment>
+  if (vDash.x > 0.0 && mod(vAlong, vDash.x + vDash.y) > vDash.x) discard;
+  float cover = clamp(0.5 * vWidth + 0.5 - abs(vDist), 0.0, 1.0);
+  gl_FragColor = vec4(vColor, cover * vAlpha);
+  #include <colorspace_fragment>
+}
+`,
+};
