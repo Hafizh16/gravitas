@@ -32,6 +32,10 @@ export const F64_FIELDS = [
   'heat',
   'damage',
   'kI',
+  'phi',
+  'diskM',
+  'tVisc',
+  'lAcc',
 ] as const;
 export type F64Field = (typeof F64_FIELDS)[number];
 
@@ -41,7 +45,14 @@ export const Flag = {
   Player: 1,
   /** Created by an event (merge remnant). */
   Remnant: 2,
+  /** A fragment of a collision, tidal breakup or shedding. */
+  Fragment: 4,
+  /** Surface above 1400 K: fluid cohesion until it cools (PHYSICS §8.1, §14.6). */
+  Molten: 8,
 } as const;
+
+/** u32 fields per body: the id, and the id of the body raising its largest tide (0: none). */
+const U32_FIELDS = 2;
 
 export class BodyStore {
   readonly capacity: number;
@@ -55,6 +66,8 @@ export class BodyStore {
   readonly u8: Uint8Array;
 
   readonly id: Uint32Array;
+  /** Id of the body whose tide on this one is largest (PHYSICS §11.2), 0 for none. */
+  readonly tideHost: Uint32Array;
   readonly kind: Uint8Array;
   readonly cohesion: Uint8Array;
   readonly flags: Uint8Array;
@@ -91,13 +104,22 @@ export class BodyStore {
   readonly damage: Float64Array;
   /** Moment-of-inertia factor, I = kI m R². */
   readonly kI: Float64Array;
+  /** Largest tidal parameter Φ = (d_R/d)³ on this body (PHYSICS §11.2); drives the stretch. */
+  readonly phi: Float64Array;
+  /** Black holes: mass in the accretion-disk reservoir (PHYSICS §15.2). */
+  readonly diskM: Float64Array;
+  /** Black holes: viscous time t_v of the reservoir (yr). */
+  readonly tVisc: Float64Array;
+  /** Black holes: accretion luminosity, Eddington-capped (L☉). */
+  readonly lAcc: Float64Array;
 
   constructor(capacity: number) {
     this.capacity = capacity;
     this.f64 = new Float64Array(capacity * F64_FIELDS.length);
-    this.u32 = new Uint32Array(capacity);
+    this.u32 = new Uint32Array(capacity * U32_FIELDS);
     this.u8 = new Uint8Array(capacity * 3);
-    this.id = this.u32;
+    this.id = this.u32.subarray(0, capacity);
+    this.tideHost = this.u32.subarray(capacity, 2 * capacity);
     this.kind = this.u8.subarray(0, capacity);
     this.cohesion = this.u8.subarray(capacity, 2 * capacity);
     this.flags = this.u8.subarray(2 * capacity, 3 * capacity);
@@ -125,6 +147,10 @@ export class BodyStore {
     this.heat = f(20);
     this.damage = f(21);
     this.kI = f(22);
+    this.phi = f(23);
+    this.diskM = f(24);
+    this.tVisc = f(25);
+    this.lAcc = f(26);
   }
 
   /** Field view by name (for generic code: snapshots, tests, encoders). */
@@ -162,14 +188,14 @@ export class BodyStore {
     const c = this.capacity;
     const f = this.f64;
     for (let k = 0; k < F64_FIELDS.length; k++) f[k * c + to] = f[k * c + from]!;
-    this.u32[to] = this.u32[from]!;
+    for (let k = 0; k < U32_FIELDS; k++) this.u32[k * c + to] = this.u32[k * c + from]!;
     for (let k = 0; k < 3; k++) this.u8[k * c + to] = this.u8[k * c + from]!;
   }
 
   private clearSlot(i: number): void {
     const c = this.capacity;
     for (let k = 0; k < F64_FIELDS.length; k++) this.f64[k * c + i] = 0;
-    this.u32[i] = 0;
+    for (let k = 0; k < U32_FIELDS; k++) this.u32[k * c + i] = 0;
     for (let k = 0; k < 3; k++) this.u8[k * c + i] = 0;
   }
 

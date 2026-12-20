@@ -5,23 +5,12 @@
  * Hot-path methods (step, chooseStep, kdk, drift, findContact) allocate nothing. Allocation
  * happens only at events, inputs and snapshots.
  */
-import {
-  addBody,
-  applyScale,
-  defaultScale,
-  GAS_RICH,
-  IGNITION_MASS,
-  Kind,
-  kindInfo,
-  lawRadius,
-  selfEnergy,
-  setRadius,
-  spinEnergy,
-  updateRadius,
-  type BodyInit,
-  type ScaleConfig,
-} from './bodies';
-import { measure, type Conserved, type Ledger } from './diagnostics';
+import { addBody, applyScale, defaultScale, Kind, type BodyInit, type ScaleConfig } from './bodies';
+import { resolveContact, type CollideHost, type CollisionEvent } from './collide';
+import { BarnesHut } from './bhtree';
+import { DebrisStore, debrisBytes } from './debris';
+import { DebrisIntegrator, IO_H as DEBRIS_IO_H } from './debrisdyn';
+import { emptyLedger, measure, type Conserved, type Ledger } from './diagnostics';
 import {
   computeForces,
   IO_D0SQ,
@@ -36,7 +25,7 @@ import {
 } from './gravity';
 import { Rng } from './rng';
 import { fitReadableScale } from './scale';
-import { BodyStore, Flag } from './state';
+import { BodyStore } from './state';
 import { G } from './units';
 
 export interface SimConfig {
@@ -66,7 +55,30 @@ export interface SimConfig {
    * largest factors allowed. Off by default so tests control radii exactly.
    */
   fitScale?: boolean;
+  /** Debris super-particle capacity (PHYSICS §12.1). */
+  debrisCapacity?: number;
+  /** Debris population the outcome builders aim for (PHYSICS §10.4a; DESIGN §11). */
+  debrisBudget?: number;
+  /** Toy Rule T2, indestructible worlds: every contact is a perfect merge (PHYSICS §20). */
+  indestructible?: boolean;
+  /**
+   * Least scene floor for collision products kept as massive bodies, M☉ (PHYSICS §10.4a). The
+   * floor in use is the larger of this and 10⁻⁶ of the scene's non-stellar mass (D-56).
+   */
+  mFloor?: number;
+  /** Debris forces use the Barnes–Hut tree from this many massive bodies (PHYSICS §3.2). */
+  nBH?: number;
+  /** Opening angle of the debris tree. */
+  theta?: number;
 }
+
+/**
+ * Massive-body count from which debris forces use the tree (D-53). `npm run bench` measures the
+ * tree at 0.5–0.8× the speed of direct summation at every N from 50 to 300 (it visits about N/2
+ * nodes per force: an 8-deep tree, with the host's chain always opened), so up to N_max debris
+ * forces are summed directly. The tree stays selectable (cfg.nBH) and verified (T-15).
+ */
+export const N_BH_DEFAULT = Number.POSITIVE_INFINITY;
 
 export type SimInput =
   | { readonly type: 'add'; readonly t: number; readonly body: BodyInit }
@@ -74,27 +86,10 @@ export type SimInput =
   /** Switch scale mode; switching into Readable re-fits the factors (PHYSICS §9). */
   | { readonly type: 'scale'; readonly t: number; readonly readable: boolean };
 
-export interface MergeEvent {
-  readonly type: 'merge';
-  readonly t: number;
-  /** Survivor (the heavier body; its id is kept). */
-  readonly idA: number;
-  /** Absorbed body. */
-  readonly idB: number;
-  readonly mA: number;
-  readonly mB: number;
-  /** Relative speed at contact (AU/yr). */
-  readonly vImp: number;
-  /** The touching point on the line of centres at contact (AU): where the impact happens. */
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-  /** Energy released as heat, or absorbed by a black hole (internal units). */
-  readonly q: number;
-  readonly absorbed: boolean;
-}
+export type { CollisionEvent } from './collide';
+export { mergedKind } from './collide';
 
-export type SimEvent = MergeEvent;
+export type SimEvent = CollisionEvent;
 
 /** Everything needed to resume bitwise: body arrays, clocks, RNG, cursor, ledger, settings. */
 export interface SimSnapshot {
@@ -115,12 +110,50 @@ export interface SimSnapshot {
   eta: number;
   hMax: number;
   scale: ScaleConfig;
+  mFloor: number;
+  /** Debris, packed to dn entries per field (see DebrisStore.pack). */
+  dn: number;
+  dNextId: number;
+  df64: Float64Array;
+  du32: Uint32Array;
+  du8: Uint8Array;
 }
 
-export class Simulation {
+/** Bytes a snapshot holds (its arrays as allocated), for the rewind ring's budget. */
+export function snapshotBytes(snap: SimSnapshot): number {
+  return (
+    snap.f64.byteLength +
+    snap.u32.byteLength +
+    snap.u8.byteLength +
+    snap.df64.byteLength +
+    snap.du32.byteLength +
+    snap.du8.byteLength +
+    256
+  );
+}
+
+/** Drop a snapshot's debris arrays (the ring calls this on eviction, to return the memory). */
+export function releaseDebris(snap: SimSnapshot): void {
+  snap.df64 = new Float64Array(0);
+  snap.du32 = new Uint32Array(0);
+  snap.du8 = new Uint8Array(0);
+}
+
+export class Simulation implements CollideHost {
   // Numeric fields get numeric initialisers: a field declared without one starts as undefined
   // (ES2022 class fields), V8 then tracks it as tagged, and the step loop would box doubles.
   readonly bodies: BodyStore;
+  readonly debris: DebrisStore;
+  /** Debris sub-cycling, interpolation, contact and accretion (PHYSICS §4.4). */
+  readonly dyn: DebrisIntegrator;
+  /** Prediction runs skip the debris pass: debris never pull on massive bodies. */
+  skipDebris = false;
+  /** Debris index from which particles were born in the current step. */
+  private bornFrom = 0;
+  readonly debrisBudget: number = 0;
+  readonly indestructible: boolean = false;
+  /** Scene floor for massive collision products (D-56); only ever rises. */
+  mFloor = 0;
   readonly g: number = 0;
   eta = 0;
   hMax = 0;
@@ -138,7 +171,7 @@ export class Simulation {
   t = 0;
   stepIndex = 0;
   eventCounter = 0;
-  readonly ledger: Ledger = { eRad: 0, eAcc: 0, eDebris: 0, eInput: 0 };
+  readonly ledger: Ledger = emptyLedger();
 
   /** Events since the host last drained them. */
   readonly events: SimEvent[] = [];
@@ -190,6 +223,13 @@ export class Simulation {
   constructor(cfg: SimConfig = {}) {
     const capacity = cfg.capacity ?? 300;
     this.bodies = new BodyStore(capacity);
+    this.debris = new DebrisStore(cfg.debrisCapacity ?? 8192);
+    this.dyn = new DebrisIntegrator(capacity, this.debris.capacity);
+    this.dyn.tree = new BarnesHut(capacity, cfg.theta ?? 0.6);
+    this.dyn.nBH = cfg.nBH ?? N_BH_DEFAULT;
+    this.debrisBudget = cfg.debrisBudget ?? 5000;
+    this.indestructible = cfg.indestructible ?? false;
+    this.mFloor = cfg.mFloor ?? 0;
     this.g = cfg.g ?? G;
     this.eta = cfg.eta ?? 0.02;
     this.hMax = cfg.hMax ?? 0.1;
@@ -230,9 +270,25 @@ export class Simulation {
   /** Load a scene: the given bodies form the initial state (not logged). */
   load(bodies: readonly BodyInit[]): void {
     for (const b of bodies) addBody(this.bodies, b, this.scale);
+    this.raiseFloor();
     if (this.fitScale && this.scale.readable) this.setScale(true);
     this.invalidate();
     this.topology++;
+  }
+
+  /**
+   * Scene floor (PHYSICS §10.4a, D-56): collision products lighter than 10⁻⁶ of the scene's
+   * planetary mass become debris, so fragments of fragments do not multiply without bound.
+   */
+  private raiseFloor(): void {
+    const s = this.bodies;
+    let m = 0;
+    for (let i = 0; i < s.n; i++) {
+      const k = s.kind[i];
+      if (k !== Kind.Star && k !== Kind.BlackHole) m += s.m[i]!;
+    }
+    const f = 1e-6 * m;
+    if (f > this.mFloor) this.mFloor = f;
   }
 
   /**
@@ -461,7 +517,10 @@ export class Simulation {
     this.ensureForces();
     const h = this.stepH;
     const s = this.bodies;
+    const d = this.debris;
     const hh = 0.5 * h;
+    const debris = d.n > 0 && !this.skipDebris;
+    if (debris) this.dyn.begin(s, this.topology);
     let n = s.n;
     for (let i = 0; i < n; i++) {
       s.vx[i] = s.vx[i]! + hh * s.ax[i]!;
@@ -479,6 +538,19 @@ export class Simulation {
       s.vy[i] = s.vy[i]! + hh * s.ay[i]!;
       s.vz[i] = s.vz[i]! + hh * s.az[i]!;
     }
+    if (d.n > 0 && !this.skipDebris) {
+      // Debris created in this step (debris === false) have no start-of-step state: they only
+      // need their closing kick, and the pass handles that with bornFrom = 0 and no old ones.
+      if (!debris) this.dyn.begin(s, this.topology);
+      const acc0 = this.dyn.accreted;
+      this.dyn.io[DEBRIS_IO_H] = h;
+      this.dyn.pass(this, debris ? this.bornFrom : 0, this.topology);
+      if (this.dyn.accreted !== acc0) {
+        // Accretion changed masses and states at the step's end: forces are recomputed.
+        this.forcesValid = false;
+        this.tauPrev = 0;
+      }
+    }
   }
 
   /**
@@ -488,6 +560,10 @@ export class Simulation {
   private drift(): void {
     const h = this.stepH;
     const s = this.bodies;
+    const d = this.debris;
+    // Debris born at an event in this drift move with it for the rest of the step (PHYSICS
+    // §4.5): they start at the event, at the bodies' drift velocities.
+    const born0 = d.n;
     let cursor = 0;
     for (;;) {
       this.span = h - cursor;
@@ -500,9 +576,14 @@ export class Simulation {
           s.y[k] = s.y[k]! + sc * s.vy[k]!;
           s.z[k] = s.z[k]! + sc * s.vz[k]!;
         }
+        for (let k = born0; k < d.n; k++) {
+          d.x[k] = d.x[k]! + sc * d.vx[k]!;
+          d.y[k] = d.y[k]! + sc * d.vy[k]!;
+          d.z[k] = d.z[k]! + sc * d.vz[k]!;
+        }
         cursor += sc;
       }
-      this.merge(this.hitI, this.hitJ, this.t + cursor);
+      this.collide(this.hitI, this.hitJ, this.t + cursor);
     }
     const rem = h - cursor;
     const n = s.n;
@@ -511,6 +592,12 @@ export class Simulation {
       s.y[k] = s.y[k]! + rem * s.vy[k]!;
       s.z[k] = s.z[k]! + rem * s.vz[k]!;
     }
+    for (let k = born0; k < d.n; k++) {
+      d.x[k] = d.x[k]! + rem * d.vx[k]!;
+      d.y[k] = d.y[k]! + rem * d.vy[k]!;
+      d.z[k] = d.z[k]! + rem * d.vz[k]!;
+    }
+    this.bornFrom = born0;
   }
 
   /**
@@ -545,15 +632,17 @@ export class Simulation {
         const dz = z[j]! - zi;
         const rs = ri + rc[j]!;
         const c = dx * dx + dy * dy + dz * dz - rs * rs;
+        const dvx = vx[j]! - vxi;
+        const dvy = vy[j]! - vyi;
+        const dvz = vz[j]! - vzi;
+        const b = dx * dvx + dy * dvy + dz * dvz;
+        // Separating pairs never make contact, touching or not: bodies that have just parted
+        // (a bounce, a hit-and-run) start exactly at touching distance.
+        if (b >= 0) continue;
         let sHit: number;
         if (c <= 0) {
-          sHit = 0; // already touching
+          sHit = 0; // touching and approaching
         } else {
-          const dvx = vx[j]! - vxi;
-          const dvy = vy[j]! - vyi;
-          const dvz = vz[j]! - vzi;
-          const b = dx * dvx + dy * dvy + dz * dvz;
-          if (b >= 0) continue; // separating
           const a = dvx * dvx + dvy * dvy + dvz * dvz;
           const disc = b * b - a * c;
           if (disc < 0) continue; // closest approach misses
@@ -577,144 +666,19 @@ export class Simulation {
     return true;
   }
 
-  // ------------------------------------------------------------------ perfect merge
+  // ------------------------------------------------------------------ collisions
 
   /**
-   * Merge bodies i and j at their current (contact) positions and velocities. Conserves mass
-   * and momentum exactly in exact arithmetic, puts the relative orbital angular momentum into
-   * spin, and books Q = −(ΔE_orb + ΔE_spin + ΔE_self) as heat, or as accreted energy when a
-   * black hole is involved (PHYSICS §7, §10). The full collision model replaces this in M4.
+   * Resolve a contact between bodies i and j at their current (contact) positions and drift
+   * velocities with the full collision model (PHYSICS §10), and record the event.
    */
-  merge(i: number, j: number, tEvent: number = this.t): void {
-    const s = this.bodies;
-    const g = this.g;
-    const soft = this.soft;
-    // Survivor a: the heavier body (ties: the lower id). It keeps its id.
-    let a = i;
-    let b = j;
-    if (s.m[j]! > s.m[i]! || (s.m[j] === s.m[i] && s.id[j]! < s.id[i]!)) {
-      a = j;
-      b = i;
-    }
-    const ma = s.m[a]!;
-    const mb = s.m[b]!;
-    const M = ma + mb;
-    const mu = (ma * mb) / M;
-    const xa = s.x[a]!;
-    const ya = s.y[a]!;
-    const za = s.z[a]!;
-    const dx = s.x[b]! - xa;
-    const dy = s.y[b]! - ya;
-    const dz = s.z[b]! - za;
-    const dvx = s.vx[b]! - s.vx[a]!;
-    const dvy = s.vy[b]! - s.vy[a]!;
-    const dvz = s.vz[b]! - s.vz[a]!;
-    const dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
-    const rTa = s.rTrue[a]!;
-    const rTb = s.rTrue[b]!;
-    const eab = soft * (rTa + rTb);
-    const peAB = (-g * ma * mb) / Math.sqrt(dx * dx + dy * dy + dz * dz + eab * eab);
-    const eSpinPre = spinEnergy(s, a) + spinEnergy(s, b);
-    const eSelfPre = selfEnergy(s, a, g) + selfEnergy(s, b, g);
-    const kindA = s.kind[a]!;
-    const kindB = s.kind[b]!;
-    const idA = s.id[a]!;
-    const idB = s.id[b]!;
-
-    // Where the surfaces touch: on the line of centres, rColl_a from a's centre.
-    const rCa = s.rColl[a]!;
-    const fc = rCa / (rCa + s.rColl[b]!);
-    const xm = xa + fc * dx;
-    const ym = ya + fc * dy;
-    const zm = za + fc * dz;
-
-    // Merged state into slot a.
-    const wa = ma / M;
-    const wb = mb / M;
-    s.x[a] = wa * xa + wb * s.x[b]!;
-    s.y[a] = wa * ya + wb * s.y[b]!;
-    s.z[a] = wa * za + wb * s.z[b]!;
-    s.vx[a] = wa * s.vx[a]! + wb * s.vx[b]!;
-    s.vy[a] = wa * s.vy[a]! + wb * s.vy[b]!;
-    s.vz[a] = wa * s.vz[a]! + wb * s.vz[b]!;
-    s.sx[a] = s.sx[a]! + s.sx[b]! + mu * (dy * dvz - dz * dvy);
-    s.sy[a] = s.sy[a]! + s.sy[b]! + mu * (dz * dvx - dx * dvz);
-    s.sz[a] = s.sz[a]! + s.sz[b]! + mu * (dx * dvy - dy * dvx);
-    s.fFe[a] = wa * s.fFe[a]! + wb * s.fFe[b]!;
-    s.fRock[a] = wa * s.fRock[a]! + wb * s.fRock[b]!;
-    s.fIce[a] = wa * s.fIce[a]! + wb * s.fIce[b]!;
-    s.fGas[a] = wa * s.fGas[a]! + wb * s.fGas[b]!;
-    s.rho[a] = wa * s.rho[a]! + wb * s.rho[b]!;
-    s.damage[a] = wa * s.damage[a]! + wb * s.damage[b]!;
-    s.heat[a] = s.heat[a]! + s.heat[b]!;
-    s.flags[a] = s.flags[a]! | Flag.Remnant;
-    s.m[a] = M;
-    const kind = mergedKind(kindA, kindB, M, s.fGas[a]!, s.fIce[a]!);
-    const info = kindInfo(kind);
-    s.kind[a] = kind;
-    s.cohesion[a] = info.cohesion;
-    s.kI[a] = info.kI;
-    updateRadius(s, a, this.scale);
-    if (kind === kindA && (kind === Kind.Gas || kind === Kind.Star)) {
-      // Keep a measured radius's offset from the mass law (Saturn stays Saturn-like).
-      setRadius(s, a, rTa * (lawRadius(kind, M) / lawRadius(kind, ma)), this.scale);
-    }
-
-    // Potential change with third bodies, per body, to keep the cancellation local.
-    const n = s.n;
-    const rTc = s.rTrue[a]!;
-    let dPeThird = 0;
-    for (let k = 0; k < n; k++) {
-      if (k === a || k === b) continue;
-      const xk = s.x[k]!;
-      const yk = s.y[k]!;
-      const zk = s.z[k]!;
-      const rk = s.rTrue[k]!;
-      const eA = soft * (rTa + rk);
-      const eB = soft * (rTb + rk);
-      const eC = soft * (rTc + rk);
-      const ax = xk - xa;
-      const ay = yk - ya;
-      const az = zk - za;
-      const bx = xk - s.x[b]!;
-      const by = yk - s.y[b]!;
-      const bz = zk - s.z[b]!;
-      const cx = xk - s.x[a]!;
-      const cy = yk - s.y[a]!;
-      const cz = zk - s.z[a]!;
-      const dA = Math.sqrt(ax * ax + ay * ay + az * az + eA * eA);
-      const dB = Math.sqrt(bx * bx + by * by + bz * bz + eB * eB);
-      const dC = Math.sqrt(cx * cx + cy * cy + cz * cz + eC * eC);
-      dPeThird += -g * s.m[k]! * (M / dC - ma / dA - mb / dB);
-    }
-    const dKe = -0.5 * mu * dv2;
-    const dPe = dPeThird - peAB;
-    const dSpin = spinEnergy(s, a) - eSpinPre;
-    const dSelf = selfEnergy(s, a, g) - eSelfPre;
-    const q = -(dKe + dPe + dSpin + dSelf);
-    const absorbed = kind === Kind.BlackHole;
-    if (absorbed) this.ledger.eAcc += q;
-    else s.heat[a] = s.heat[a]! + q;
-
-    s.remove(b);
+  collide(i: number, j: number, tEvent: number = this.t): CollisionEvent {
+    const ev = resolveContact(this, i, j, tEvent);
     this.forcesValid = false;
     this.tauPrev = 0;
-    this.eventCounter++;
     this.topology++;
-    this.events.push({
-      type: 'merge',
-      t: tEvent,
-      idA,
-      idB,
-      mA: ma,
-      mB: mb,
-      vImp: Math.sqrt(dv2),
-      x: xm,
-      y: ym,
-      z: zm,
-      q,
-      absorbed,
-    });
+    this.events.push(ev);
+    return ev;
   }
 
   // ------------------------------------------------------------------ inputs
@@ -747,6 +711,7 @@ export class Simulation {
     switch (input.type) {
       case 'add':
         addBody(this.bodies, input.body, this.scale);
+        this.raiseFloor();
         break;
       case 'remove': {
         const i = this.bodies.indexOf(input.id);
@@ -761,6 +726,16 @@ export class Simulation {
     this.tauPrev = 0;
     this.topology++;
     this.ledger.eInput += this.measure().eTotal - before;
+    // The field changed under the debris: their stored accelerations are recomputed now.
+    this.debrisChanged();
+  }
+
+  /**
+   * Recompute every debris particle's stored acceleration, host and timescale at the current
+   * state. Call after writing debris directly (scene setup, tests); inputs do it themselves.
+   */
+  debrisChanged(): void {
+    if (this.debris.n > 0) this.dyn.refresh(this);
   }
 
   // ------------------------------------------------------------------ diagnostics
@@ -787,10 +762,16 @@ export class Simulation {
       eventCounter: 0,
       rng: new Uint32Array(4),
       inputCursor: 0,
-      ledger: { eRad: 0, eAcc: 0, eDebris: 0, eInput: 0 },
+      ledger: emptyLedger(),
       eta: 0,
       hMax: 0,
       scale: { ...this.scale },
+      mFloor: 0,
+      dn: 0,
+      dNextId: 0,
+      df64: new Float64Array(0),
+      du32: new Uint32Array(0),
+      du8: new Uint8Array(0),
     };
     this.snapshotInto(snap);
     return snap;
@@ -816,6 +797,20 @@ export class Simulation {
     snap.eta = this.eta;
     snap.hMax = this.hMax;
     Object.assign(snap.scale, this.scale);
+    snap.mFloor = this.mFloor;
+    const d = this.debris;
+    const packed = d.pack(snap.df64, snap.du32, snap.du8);
+    snap.df64 = packed.f64;
+    snap.du32 = packed.u32;
+    snap.du8 = packed.u8;
+    snap.dn = d.n;
+    snap.dNextId = d.nextId;
+  }
+
+  /** Bytes snapshotInto() would need for the current state. */
+  snapshotBytesNow(): number {
+    const s = this.bodies;
+    return s.f64.byteLength + s.u32.byteLength + s.u8.byteLength + debrisBytes(this.debris.n) + 256;
   }
 
   restore(snap: SimSnapshot): void {
@@ -837,21 +832,8 @@ export class Simulation {
     this.eta = snap.eta;
     this.hMax = snap.hMax;
     this.scale = { ...snap.scale };
+    this.mFloor = snap.mFloor;
+    this.debris.unpack(snap.df64, snap.du32, snap.du8, snap.dn, snap.dNextId);
     this.topology++;
   }
-}
-
-/**
- * Kind of a merge product (PHYSICS §8): black holes dominate, then stars; gas-rich products
- * are gas giants, and ignite as stars at 0.08 M☉; otherwise comets stay comets and solid
- * products are classed by ice fraction.
- */
-export function mergedKind(ka: number, kb: number, m: number, fGas: number, fIce: number): Kind {
-  if (ka === Kind.BlackHole || kb === Kind.BlackHole) return Kind.BlackHole;
-  if (ka === Kind.Star || kb === Kind.Star) return Kind.Star;
-  if (fGas >= GAS_RICH) return m >= IGNITION_MASS ? Kind.Star : Kind.Gas;
-  if (ka === Kind.Comet && kb === Kind.Comet) return Kind.Comet;
-  if (fIce >= 0.4) return Kind.Ice;
-  if (fIce >= 0.2) return Kind.Ocean;
-  return Kind.Rocky;
 }

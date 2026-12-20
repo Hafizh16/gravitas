@@ -29,6 +29,47 @@ export interface Ledger {
   eDebris: number;
   /** Net energy added by player edits (throws, deletions); excluded from drift. */
   eInput: number;
+  /**
+   * Net momentum and angular momentum (about the origin) carried into the debris population.
+   * Debris feel gravity but exert none, so the massive subsystem's P and L are conserved by
+   * themselves; adding these closes the books across the events that create or absorb debris.
+   */
+  /** Mass carried into the debris population. */
+  mD: number;
+  pxD: number;
+  pyD: number;
+  pzD: number;
+  lxD: number;
+  lyD: number;
+  lzD: number;
+  /**
+   * Readable scale's lever arm (PHYSICS §9, DECISIONS D-55): contact at the drawn radii happens
+   * up to 10³ times farther apart than true contact, so an impact there carries up to 10³ times
+   * the orbital angular momentum the same impact has at true contact. Outcomes are closed at
+   * virtual true contact and the difference is booked here. Zero in True scale.
+   */
+  lxR: number;
+  lyR: number;
+  lzR: number;
+}
+
+export function emptyLedger(): Ledger {
+  return {
+    eRad: 0,
+    eAcc: 0,
+    eDebris: 0,
+    eInput: 0,
+    mD: 0,
+    pxD: 0,
+    pyD: 0,
+    pzD: 0,
+    lxD: 0,
+    lyD: 0,
+    lzD: 0,
+    lxR: 0,
+    lyR: 0,
+    lzR: 0,
+  };
 }
 
 export interface Conserved {
@@ -43,7 +84,10 @@ export interface Conserved {
   px: number;
   py: number;
   pz: number;
-  /** Total angular momentum about the origin, orbital plus spin. */
+  /**
+   * Total angular momentum about the origin, orbital plus spin. P, L and mass include what the
+   * ledger says was carried into the debris, so they close across fragmentation and accretion.
+   */
   lx: number;
   ly: number;
   lz: number;
@@ -104,6 +148,16 @@ export function measure(s: BodyStore, g: number, soft: number, ledger: Ledger): 
     lz.add(s.sz[i]!);
     mass.add(m);
   }
+  px.add(ledger.pxD);
+  py.add(ledger.pyD);
+  pz.add(ledger.pzD);
+  lx.add(ledger.lxD);
+  ly.add(ledger.lyD);
+  lz.add(ledger.lzD);
+  lx.add(ledger.lxR);
+  ly.add(ledger.lyR);
+  lz.add(ledger.lzR);
+  mass.add(ledger.mD);
   const ePot = potentialEnergy(s, g, soft);
   const eKin = kin.value;
   const total = new Sum();

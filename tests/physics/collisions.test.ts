@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { Kind, trueScale, gasGiantRadius, type BodyInit } from '../../src/physics/bodies';
 import { Rng } from '../../src/physics/rng';
-import { mergedKind, Simulation, type MergeEvent } from '../../src/physics/sim';
+import { mergedKind, Simulation, type CollisionEvent } from '../../src/physics/sim';
 import { M_EARTH, M_JUPITER, R_JUPITER_AU } from '../../src/physics/units';
 
 const report = (label: string, v: unknown) => console.log(`[M1] ${label}:`, v);
@@ -32,12 +32,12 @@ function runToMerge(sim: Simulation, maxSteps = 1e6) {
   let k = 0;
   while (sim.bodies.n === n0 && k++ < maxSteps) sim.step();
   const after = sim.measure();
-  return { before, after, events: sim.events as MergeEvent[] };
+  return { before, after, events: sim.events as CollisionEvent[] };
 }
 
-describe('T-05 perfect merge', () => {
+describe('T-05 perfect merge (Toy Rule T2, and black-hole absorption)', () => {
   it('oblique impact near a third body: M, P, L conserved; spin takes the orbital L; Q ≥ 0', () => {
-    const sim = new Simulation({ scale: trueScale() });
+    const sim = new Simulation({ scale: trueScale(), indestructible: true });
     const vEsc = 11.2 / 4.74; // ≈ Earth's escape speed, AU/yr
     sim.load([
       body(Kind.Star, 1, [0, 0, 0], [0, 0, 0]),
@@ -75,7 +75,7 @@ describe('T-05 perfect merge', () => {
   });
 
   it('composition mixes by mass; density is mass-weighted (spec)', () => {
-    const sim = new Simulation({ scale: trueScale() });
+    const sim = new Simulation({ scale: trueScale(), indestructible: true });
     sim.load([
       body(Kind.Rocky, 3 * M_EARTH, [0, 0, 0], [0, 0, 0]),
       body(Kind.Ice, M_EARTH, [1e-3, 0, 0], [-10, 0, 0]),
@@ -92,7 +92,7 @@ describe('T-05 perfect merge', () => {
   });
 
   it('a gas giant keeps its measured-radius offset; gas giants ignite at 0.08 M☉', () => {
-    const sim = new Simulation({ scale: trueScale() });
+    const sim = new Simulation({ scale: trueScale(), indestructible: true });
     const rSaturn = 58_232e3 / 149_597_870_700;
     const mSaturn = 1 / 3497.9018;
     sim.load([
@@ -103,7 +103,7 @@ describe('T-05 perfect merge', () => {
     const expected = rSaturn * (gasGiantRadius(mSaturn + 1e-15) / gasGiantRadius(mSaturn));
     expect(sim.bodies.rTrue[0]).toBeCloseTo(expected, 15);
 
-    const sim2 = new Simulation({ scale: trueScale() });
+    const sim2 = new Simulation({ scale: trueScale(), indestructible: true });
     sim2.load([
       body(Kind.Gas, 50 * M_JUPITER, [0, 0, 0], [0, 0, 0]),
       body(Kind.Gas, 40 * M_JUPITER, [10 * R_JUPITER_AU, 0, 0], [-5, 0, 0]),
@@ -113,7 +113,7 @@ describe('T-05 perfect merge', () => {
   });
 
   it('a black hole absorbs: energy goes to E_acc, not heat', () => {
-    const sim = new Simulation({ scale: trueScale() });
+    const sim = new Simulation({ scale: trueScale(), indestructible: true });
     sim.load([
       body(Kind.BlackHole, 10, [0, 0, 0], [0, 0, 0]),
       body(Kind.Rocky, M_EARTH, [1e-3, 0, 0], [0, 0.5, 0]),
@@ -147,11 +147,11 @@ describe('T-05 perfect merge', () => {
       ],
     ];
     for (const [label, bodies] of cases) {
-      const sim = new Simulation({ scale: trueScale() });
+      const sim = new Simulation({ scale: trueScale(), indestructible: true });
       sim.load(bodies);
       const before = sim.measure();
       const n = sim.bodies.n;
-      sim.merge(n - 2, n - 1);
+      sim.collide(n - 2, n - 1);
       const after = sim.measure();
       const scale = Math.abs(before.eKin) + Math.abs(before.ePot) + Math.abs(before.eSelf);
       const dE = Math.abs(after.eTotal - before.eTotal) / scale;

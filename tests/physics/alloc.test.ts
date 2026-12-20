@@ -70,4 +70,70 @@ describe('allocation', () => {
     // Events (rare) allocate their record; that is outside the per-step budget measured here.
     expect(best).toBeLessThan(64 * 1024); // < 0.7 byte per step
   });
+
+  // Debris: sub-cycling, Hermite paths, the host-frame correction and swept-test culling, by
+  // direct summation and through the tree.
+  for (const nBH of [Number.POSITIVE_INFINITY, 0]) {
+    it(`debris steps allocate (almost) nothing (${nBH === 0 ? 'Barnes–Hut' : 'direct'})`, async () => {
+      const sim = new Simulation({ scale: trueScale(), debrisCapacity: 512, nBH });
+      sim.load(scene());
+      const s = sim.bodies;
+      const earth = 3; // Sun, Mercury, Venus, Earth…
+      const d = sim.debris;
+      const rng = new Rng(2);
+      for (let k = 0; k < 500; k++) {
+        const i = d.push();
+        if (k < 300) {
+          const r = s.rTrue[earth]! * rng.range(30, 60);
+          const phi = rng.range(0, 2 * Math.PI);
+          const v = Math.sqrt((4 * Math.PI * Math.PI * s.m[earth]!) / r);
+          d.x[i] = s.x[earth]! + r * Math.cos(phi);
+          d.y[i] = s.y[earth]! + r * Math.sin(phi);
+          d.z[i] = s.z[earth]!;
+          d.vx[i] = s.vx[earth]! - v * Math.sin(phi);
+          d.vy[i] = s.vy[earth]! + v * Math.cos(phi);
+          d.vz[i] = s.vz[earth]!;
+        } else {
+          const r = rng.range(2, 4);
+          const v = Math.sqrt((4 * Math.PI * Math.PI) / r);
+          d.x[i] = -r;
+          d.vy[i] = -v;
+        }
+        d.m[i] = 1e-18;
+      }
+      sim.debrisChanged();
+      // Long enough for every debris path to reach optimised code (a short warm-up measures
+      // the JIT's own tiering allocations).
+      for (let k = 0; k < 2500; k++) sim.step();
+      let gcs = 0;
+      const obs = new PerformanceObserver((list) => {
+        gcs += list.getEntries().length;
+      });
+      obs.observe({ entryTypes: ['gc'] });
+      // Steady state: the best of several windows. The JIT keeps tiering for a while after
+      // warm-up (the first window can show tens of kB that never recur).
+      let best = Infinity;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await new Promise((r) => setTimeout(r, 20));
+        gcs = 0;
+        const before = newSpaceUsed();
+        for (let k = 0; k < 500; k++) sim.step();
+        const delta = newSpaceUsed() - before;
+        await new Promise((r) => setTimeout(r, 20));
+        if (gcs === 0) best = Math.min(best, delta);
+        if (best < 8 * 1024) break;
+      }
+      obs.disconnect();
+      console.log(
+        `[M4] allocation over 500 debris steps (${nBH === 0 ? 'tree' : 'direct'}, bytes):`,
+        best,
+        'sub-steps:',
+        sim.dyn.subSteps,
+        'debris left:',
+        d.n,
+      );
+      expect(d.n).toBeGreaterThan(400);
+      expect(best).toBeLessThan(16 * 1024);
+    }, 120_000);
+  }
 });

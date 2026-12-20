@@ -230,7 +230,11 @@ export class SimHost {
           this.scratch = new Simulation(msg.config);
           this.predictor = new Predictor(this.scratch);
           this.recent = new SnapshotRing(RECENT);
-          this.history = new SnapshotRing(SnapshotRing.capacityFor(HISTORY_BYTES, sim));
+          this.history = new SnapshotRing(
+            SnapshotRing.capacityFor(HISTORY_BYTES, sim),
+            0,
+            HISTORY_BYTES,
+          );
           this.historyWallMs = Number.NEGATIVE_INFINITY;
           this.historyComputeMs = 0;
           this.generation++;

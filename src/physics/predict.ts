@@ -284,6 +284,7 @@ export class Predictor {
         return true;
       }
       // A frame body absorbed by another: the survivor carries the frame on.
+      if (!ev.bGone) continue;
       const k = this.frame.indexOf(ev.idB);
       if (k >= 0) {
         if (this.frame.includes(ev.idA)) this.frame.splice(k, 1);

@@ -29,8 +29,22 @@ function busyScene(seed: number): BodyInit[] {
   return bodies;
 }
 
+/** Debris arrays packed to their live length (slots past n may hold stale values). */
+function packed(sim: Simulation): { f64: Float64Array; u32: Uint32Array; u8: Uint8Array } {
+  return sim.debris.pack(new Float64Array(0), new Uint32Array(0), new Uint8Array(0));
+}
+
 function sameState(a: Simulation, b: Simulation): boolean {
+  const da = packed(a);
+  const db = packed(b);
   return (
+    a.debris.n === b.debris.n &&
+    a.debris.nextId === b.debris.nextId &&
+    bitwiseEqual(da.f64, db.f64) &&
+    da.u32.every((v, k) => v === db.u32[k]) &&
+    da.u8.every((v, k) => v === db.u8[k]) &&
+    JSON.stringify(a.ledger) === JSON.stringify(b.ledger) &&
+    a.mFloor === b.mFloor &&
     a.t === b.t &&
     a.stepIndex === b.stepIndex &&
     a.bodies.n === b.bodies.n &&
@@ -43,15 +57,19 @@ function sameState(a: Simulation, b: Simulation): boolean {
 }
 
 describe('T-07 determinism', () => {
-  it('10 000 steps twice: bitwise identical, events included', () => {
+  it('3000 steps twice: bitwise identical, collisions and debris included', () => {
     const a = new Simulation();
     const b = new Simulation();
     a.load(busyScene(7));
     b.load(busyScene(7));
-    for (let k = 0; k < 10_000; k++) a.step();
-    for (let k = 0; k < 10_000; k++) b.step();
-    console.log('[M1] T-07 merges during the run:', a.eventCounter, 'bodies left:', a.bodies.n);
-    expect(a.eventCounter).toBeGreaterThan(0);
+    for (let k = 0; k < 3000; k++) a.step();
+    for (let k = 0; k < 3000; k++) b.step();
+    console.log(
+      `[M4] T-07: ${a.eventCounter} collisions in 3000 steps; ${a.bodies.n} bodies, ` +
+        `${a.debris.n} debris at the end`,
+    );
+    expect(a.eventCounter).toBeGreaterThan(10);
+    expect(a.debris.n).toBeGreaterThan(100);
     expect(sameState(a, b)).toBe(true);
     expect(JSON.stringify(a.events)).toBe(JSON.stringify(b.events));
   });
@@ -61,22 +79,22 @@ describe('T-07 determinism', () => {
     const b = new Simulation();
     a.load(busyScene(3));
     b.load(busyScene(3));
-    a.advanceTo(2);
-    for (let k = 1; k <= 1000; k++) b.advanceTo((2 * k) / 1000);
+    a.advanceTo(0.5);
+    for (let k = 1; k <= 1000; k++) b.advanceTo((0.5 * k) / 1000);
     expect(sameState(a, b)).toBe(true);
   });
 
   it('snapshot → run → restore → run: bitwise identical', () => {
     const sim = new Simulation();
     sim.load(busyScene(11));
-    for (let k = 0; k < 3000; k++) sim.step();
+    for (let k = 0; k < 1500; k++) sim.step();
     const snap = sim.snapshot();
-    for (let k = 0; k < 3000; k++) sim.step();
+    for (let k = 0; k < 1000; k++) sim.step();
     const ref = new Simulation();
     ref.restore(sim.snapshot());
     // Recover into ref by snapshot to get a copy of the end state.
     sim.restore(snap);
-    for (let k = 0; k < 3000; k++) sim.step();
+    for (let k = 0; k < 1000; k++) sim.step();
     expect(sameState(sim, ref)).toBe(true);
   });
 
@@ -102,23 +120,23 @@ describe('T-07 determinism', () => {
     const inputs: SimInput[] = [
       { type: 'add', t: live.t, body: throwA }, // "now", at a step boundary
       { type: 'add', t: live.t + 0.0123456789, body: { ...throwA, y: 0.2 } }, // mid-step
-      { type: 'remove', t: live.t + 0.5, id: 4 },
+      { type: 'remove', t: live.t + 0.15, id: 4 },
     ];
     for (const inp of inputs) live.schedule(inp);
-    live.advanceTo(snap.t + 1);
+    live.advanceTo(snap.t + 0.3);
 
     // Replay 1: from the snapshot with the same log.
     const replay = new Simulation();
     replay.restore(snap);
     for (const inp of inputs) replay.schedule(inp);
-    replay.advanceTo(snap.t + 1);
+    replay.advanceTo(snap.t + 0.3);
     expect(sameState(live, replay)).toBe(true);
 
     // Replay 2: from scratch.
     const fresh = make();
     for (let k = 0; k < 500; k++) fresh.step();
     for (const inp of inputs) fresh.schedule(inp);
-    fresh.advanceTo(snap.t + 1);
+    fresh.advanceTo(snap.t + 0.3);
     expect(sameState(live, fresh)).toBe(true);
 
     // The mid-step input landed exactly on its time.

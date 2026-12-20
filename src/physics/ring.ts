@@ -5,9 +5,12 @@
  * log.
  *
  * Snapshots are allocated on first use and recycled once the ring is full, so a long session
- * costs no allocation per keyframe. The oldest snapshot is evicted first.
+ * costs no allocation per keyframe. The oldest snapshot is evicted first: when the ring holds
+ * `capacity` snapshots, or when the next one would take the held bytes over `budgetBytes`.
+ * Debris make snapshots variable in size (from tens of kB to about a MB), so the byte budget is
+ * what bounds memory; an evicted snapshot's debris arrays are released (DECISIONS D-51).
  */
-import type { SimSnapshot, Simulation } from './sim';
+import { releaseDebris, snapshotBytes, type SimSnapshot, type Simulation } from './sim';
 
 export class SnapshotRing {
   /** Ring storage; slots [0, size) hold snapshots, oldest at `head`. */
@@ -16,16 +19,25 @@ export class SnapshotRing {
   private size = 0;
   /** Wall-clock time of the newest snapshot (ms), for spacing. */
   private lastMs = Number.NEGATIVE_INFINITY;
+  /** Bytes held by the live snapshots. */
+  private held = 0;
 
   /**
    * @param capacity most snapshots kept
    * @param spacingMs least wall-clock time between kept snapshots (0 keeps every one)
+   * @param budgetBytes most bytes the live snapshots may hold (the newest is always kept)
    */
   constructor(
     readonly capacity: number,
     readonly spacingMs = 0,
+    readonly budgetBytes = Number.POSITIVE_INFINITY,
   ) {
     if (!(capacity >= 1)) throw new Error('ring capacity must be at least 1');
+  }
+
+  /** Bytes held by the live snapshots. */
+  get bytes(): number {
+    return this.held;
   }
 
   /** Snapshots that fit in a byte budget, for a simulation of this body capacity. */
@@ -63,19 +75,33 @@ export class SnapshotRing {
       if (nowMs - this.lastMs < this.spacingMs) return false;
       if (!(sim.t > this.latest)) return false;
     }
-    let slot: SimSnapshot;
-    if (this.size < this.capacity) {
-      const k = (this.head + this.size) % this.capacity;
-      if (this.slots.length <= k) this.slots.push(sim.snapshot());
-      slot = this.slots[k]!;
-      this.size++;
-    } else {
-      slot = this.slots[this.head]!;
-      this.head = (this.head + 1) % this.capacity;
+    const need = sim.snapshotBytesNow();
+    while (this.size > 0 && (this.size >= this.capacity || this.held + need > this.budgetBytes)) {
+      // The slot about to be reused keeps its arrays; any other evicted slot releases them.
+      const reuse = this.size >= this.capacity;
+      this.evictOldest(!reuse);
     }
-    sim.snapshotInto(slot);
+    const k = (this.head + this.size) % this.capacity;
+    let slot: SimSnapshot;
+    if (this.slots.length <= k) {
+      slot = sim.snapshot();
+      this.slots.push(slot);
+    } else {
+      slot = this.slots[k]!;
+      sim.snapshotInto(slot);
+    }
+    this.size++;
+    this.held += snapshotBytes(slot);
     this.lastMs = nowMs;
     return true;
+  }
+
+  private evictOldest(release: boolean): void {
+    const slot = this.slots[this.head]!;
+    this.held -= snapshotBytes(slot);
+    if (release) releaseDebris(slot);
+    this.head = (this.head + 1) % this.capacity;
+    this.size--;
   }
 
   /** The newest snapshot with t ≤ time, or null if every snapshot is later. */
@@ -97,13 +123,20 @@ export class SnapshotRing {
 
   /** Drop snapshots with t ≥ time: they belong to a future that an input has replaced. */
   dropFrom(time: number): void {
-    while (this.size > 0 && this.at(this.size - 1).t >= time) this.size--;
+    while (this.size > 0 && this.at(this.size - 1).t >= time) {
+      const slot = this.at(this.size - 1);
+      this.held -= snapshotBytes(slot);
+      releaseDebris(slot);
+      this.size--;
+    }
     this.lastMs = Number.NEGATIVE_INFINITY;
   }
 
   clear(): void {
+    for (const slot of this.slots) releaseDebris(slot);
     this.size = 0;
     this.head = 0;
+    this.held = 0;
     this.lastMs = Number.NEGATIVE_INFINITY;
   }
 }

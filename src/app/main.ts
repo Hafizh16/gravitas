@@ -427,7 +427,7 @@ class App {
   private consumeEvents(nowS: number): void {
     const events = this.bridge.events;
     for (const ev of events) {
-      if (ev.type !== 'merge') continue;
+      if (ev.type !== 'collision') continue;
       addMarker(this.markers, { t: ev.t, kind: 'impact' });
       if (this.playerIds.has(ev.idA) || this.playerIds.has(ev.idB))
         this.pulseUntilS = nowS + PULSE_S;

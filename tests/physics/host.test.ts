@@ -59,11 +59,17 @@ describe('SimHost (worker protocol)', () => {
     host.handle({ type: 'advance', tTarget: 0.2, budgetMs: 6 });
     const f2 = out[2]!.msg;
     if (f2.type !== 'frame') throw new Error('expected a frame');
-    expect(f2.events.length).toBe(1);
-    expect(f2.frames[f2.frames.length - 1]!.n).toBe(9);
-    // The body set changed twice (add, merge): new metadata comes with the frame, and a
-    // keyframe was taken right after the merge.
-    expect(f2.meta!.n).toBe(9);
+    // A tenth of an Earth mass head-on at ~2 v_esc: a fragmenting impact on the Earth.
+    expect(f2.events.length).toBeGreaterThanOrEqual(1);
+    const hit = f2.events[0]!;
+    expect(hit.type).toBe('collision');
+    expect(hit.idA).toBe(s.id[3]);
+    // The body set changed (add, impact): new metadata comes with the frame, and a keyframe
+    // was taken right after the impact.
+    const n = host.sim!.bodies.n;
+    expect(n).toBe(10 + hit.products.length - (hit.bGone ? 1 : 0));
+    expect(f2.frames[f2.frames.length - 1]!.n).toBe(n);
+    expect(f2.meta!.n).toBe(n);
     expect(f2.meta!.topo).toBe(host.sim!.topology);
     expect(f2.frames.length).toBeGreaterThanOrEqual(2);
     expect(f2.diag).toBeNull();

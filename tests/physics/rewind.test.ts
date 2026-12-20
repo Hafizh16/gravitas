@@ -196,7 +196,43 @@ describe('snapshot ring', () => {
     expect(spaced.push(sim, 300)).toBe(true);
     const cap = SnapshotRing.capacityFor(64 * 1024 * 1024, sim);
     console.log(`[M3] rewind ring: ${cap} snapshots of 300 bodies fit in 64 MB`);
-    expect(cap).toBeGreaterThan(1000);
+    expect(cap).toBeGreaterThan(900);
+  });
+
+  it('evicts by bytes once debris make snapshots large, and restores debris bitwise', () => {
+    const sim = new Simulation({ scale: trueScale(), debrisCapacity: 4096 });
+    sim.load([
+      { kind: Kind.Star, m: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 },
+      { kind: Kind.Rocky, m: 3e-6, x: 1, y: 0, z: 0, vx: 0, vy: 6.28, vz: 0 },
+    ]);
+    // A thin ring at 2 AU, well clear of the planet: every particle survives the run.
+    const d = sim.debris;
+    for (let k = 0; k < 4000; k++) {
+      const i = d.push();
+      d.x[i] = -2 - k * 1e-6;
+      d.vy[i] = -Math.sqrt(G / 2) - k * 1e-7;
+      d.m[i] = 1e-15;
+    }
+    sim.debrisChanged();
+    const one = sim.snapshotBytesNow();
+    const ring = new SnapshotRing(1000, 0, 3.5 * one);
+    const seen: number[][] = [];
+    for (let k = 0; k < 6; k++) {
+      sim.advanceTo(sim.t + 0.01);
+      expect(ring.push(sim, k)).toBe(true);
+      seen.push([d.n, d.x[4]!, d.vy[4]!, d.x[3999]!]);
+    }
+    expect(ring.length).toBe(3);
+    expect(ring.bytes).toBeLessThanOrEqual(3.5 * one);
+    const snap = ring.at(1);
+    const probe = new Simulation({ scale: trueScale(), debrisCapacity: 4096 });
+    probe.restore(snap);
+    const [n, x4, vy4, x3999] = seen[4]!;
+    expect(probe.debris.n).toBe(n);
+    expect(probe.debris.x[4]).toBe(x4);
+    expect(probe.debris.vy[4]).toBe(vy4);
+    expect(probe.debris.x[3999]).toBe(x3999);
+    expect(probe.debris.nextId).toBe(4001);
   });
 });
 

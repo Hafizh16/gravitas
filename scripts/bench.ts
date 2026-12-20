@@ -79,3 +79,64 @@ console.log(
 );
 console.log('|---|---|---|---|---|---|---|');
 for (const r of rows) console.log(r);
+
+// ------------------------------------------------------------------ debris (D-53)
+// Cost of a full step with 5000 debris, by direct summation and by Barnes–Hut, at N = 50…300.
+// Half the debris orbit the star through the system, half orbit planets at 3–30 planet radii,
+// which is where sub-cycling sends particles to deep levels. N_BH is set where the tree wins.
+
+function debrisScene(n: number, nBH: number): Simulation {
+  const sim = new Simulation({ scale: trueScale(), debrisCapacity: 5000, nBH });
+  sim.load(scene(n));
+  const s = sim.bodies;
+  const d = sim.debris;
+  const rng = new Rng(7 * n + 1);
+  for (let k = 0; k < 5000; k++) {
+    const i = d.push();
+    if (k % 2 === 0) {
+      const r = 0.3 * Math.pow(100, rng.next());
+      const phi = rng.range(0, 2 * Math.PI);
+      const v = Math.sqrt(G / r);
+      d.x[i] = r * Math.cos(phi);
+      d.y[i] = r * Math.sin(phi);
+      d.z[i] = r * rng.range(-0.02, 0.02);
+      d.vx[i] = -v * Math.sin(phi);
+      d.vy[i] = v * Math.cos(phi);
+    } else {
+      const j = 1 + Math.floor(rng.next() * (n - 1));
+      const r = s.rTrue[j]! * rng.range(3, 30);
+      const phi = rng.range(0, 2 * Math.PI);
+      const v = Math.sqrt((G * s.m[j]!) / r);
+      d.x[i] = s.x[j]! + r * Math.cos(phi);
+      d.y[i] = s.y[j]! + r * Math.sin(phi);
+      d.z[i] = s.z[j]!;
+      d.vx[i] = s.vx[j]! - v * Math.sin(phi);
+      d.vy[i] = s.vy[j]! + v * Math.cos(phi);
+      d.vz[i] = s.vz[j]!;
+    }
+    d.m[i] = 1e-18;
+  }
+  sim.debrisChanged();
+  return sim;
+}
+
+const debrisRows: string[] = [];
+let crossover = 0;
+for (const n of [50, 100, 150, 200, 250, 300]) {
+  const direct = debrisScene(n, Number.POSITIVE_INFINITY);
+  const tree = debrisScene(n, 0);
+  const tDirect = timeIt(() => direct.step(), 1500);
+  const tTree = timeIt(() => tree.step(), 1500);
+  const sub = direct.dyn.subSteps / direct.stepsTotal;
+  if (crossover === 0 && tTree < tDirect) crossover = n;
+  debrisRows.push(
+    `| ${n} | ${(tDirect / 1000).toFixed(2)} | ${(tTree / 1000).toFixed(2)} | ${(tDirect / tTree).toFixed(2)} | ${sub.toFixed(0)} |`,
+  );
+}
+console.log('');
+console.log(
+  '| N | step, direct (ms) | step, Barnes–Hut (ms) | direct / tree | debris sub-steps per step |',
+);
+console.log('|---|---|---|---|---|');
+for (const r of debrisRows) console.log(r);
+console.log(`Barnes–Hut first wins at N = ${crossover || 'none of these'} (N_BH, D-53).`);
